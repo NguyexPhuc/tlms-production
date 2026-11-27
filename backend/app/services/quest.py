@@ -29,6 +29,7 @@ ACTIVE_QUEST_STATUSES = [
     DailyQuestStatus.AI_REVIEWED,
     DailyQuestStatus.REJECTED,
 ]
+MAX_DAILY_QUESTS = 5
 VAGUE_QUEST_TITLE_PHRASES = (
     "ôn lại test",
     "ôn lại kiến thức",
@@ -143,7 +144,62 @@ class DailyQuestService:
         )
         config = result.scalar_one_or_none()
         limit = config.quest_limit if config else settings.DAILY_QUEST_LIMIT
-        return max(1, min(int(limit), 20))
+        return max(1, min(int(limit), MAX_DAILY_QUESTS))
+
+    async def _lock_daily_generation(self, db: AsyncSession, user_id: UUID) -> None:
+        """Serialize generation for one learner to prevent duplicate daily sets."""
+        bind = db.get_bind()
+        if bind.dialect.name != "postgresql":
+            return
+        lock_key = user_id.int & 0x7FFFFFFFFFFFFFFF
+        await db.execute(select(func.pg_advisory_xact_lock(lock_key)))
+
+    @staticmethod
+    def _quest_retention_priority(quest: DailyQuest) -> tuple:
+        has_submission = bool(
+            quest.proof_text
+            or quest.proof_link
+            or quest.proof_image_url
+            or quest.submitted_at
+            or quest.reviewed_at
+        )
+        if quest.status == DailyQuestStatus.COMPLETED:
+            rank = 0
+        elif has_submission or quest.status != DailyQuestStatus.PENDING:
+            rank = 1
+        else:
+            rank = 2
+        return rank, quest.created_at, str(quest.id)
+
+    async def _enforce_current_window_limit(
+        self,
+        db: AsyncSession,
+        user_id: UUID,
+        start_at: datetime,
+        reset_at: datetime,
+        limit: int,
+    ) -> List[DailyQuest]:
+        """Return the canonical set and archive overflow created by old races."""
+        quests = await self._get_current_window_quests(db, user_id, start_at, reset_at)
+        candidates = [quest for quest in quests if quest.status != DailyQuestStatus.EXPIRED]
+        ordered = sorted(candidates, key=self._quest_retention_priority)
+        retained = ordered[:limit]
+        overflow = ordered[limit:]
+
+        archived_count = 0
+        for quest in overflow:
+            if quest.status in ACTIVE_QUEST_STATUSES:
+                quest.status = DailyQuestStatus.EXPIRED
+                archived_count += 1
+        if archived_count:
+            await db.flush()
+            logger.warning(
+                "Archived %s overflow Daily Quests for user %s; daily limit is %s",
+                archived_count,
+                user_id,
+                limit,
+            )
+        return retained
 
     async def get_daily_quests(self, db: AsyncSession, user: User) -> dict:
         """Return the current reset-window quests, generating a set if needed."""
@@ -190,8 +246,12 @@ class DailyQuestService:
         self._ensure_eligible_user(user)
         now = self._now()
         start_at, reset_at = self._reset_window(now)
+        await self._lock_daily_generation(db, user.id)
         await self._expire_old_quests(db, now=now, user_id=user.id)
-        quests = await self._get_current_window_quests(db, user.id, start_at, reset_at)
+        limit = await self.resolve_quest_limit(db, user)
+        quests = await self._enforce_current_window_limit(
+            db, user.id, start_at, reset_at, limit
+        )
         await db.commit()
         return await self._build_limit_payload(db, user, quests, reset_at)
 
@@ -207,10 +267,13 @@ class DailyQuestService:
         current = now or self._now()
         start_at, resolved_reset_at = self._reset_window(current)
         expires_at = reset_at or resolved_reset_at
+        await self._lock_daily_generation(db, user.id)
         limit = await self.resolve_quest_limit(db, user)
 
         await self._expire_old_quests(db, now=current, user_id=user.id)
-        existing_today = await self._get_current_window_quests(db, user.id, start_at, expires_at)
+        existing_today = await self._enforce_current_window_limit(
+            db, user.id, start_at, expires_at, limit
+        )
         if len(existing_today) >= limit and all(quest.status == DailyQuestStatus.COMPLETED for quest in existing_today):
             await db.commit()
             return existing_today
