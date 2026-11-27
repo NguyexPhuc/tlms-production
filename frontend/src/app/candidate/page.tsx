@@ -4,6 +4,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { apiClient } from '@/lib/api';
 import { DailyQuest, DailyQuestLimitResponse, DailyQuestListResponse } from '@/types/quest';
 import { Task, UserTask } from '@/types/task';
+import { MemberRoadmap } from '@/types/development';
 import { CheckCircle2, ChevronRight, FileCheck2, Image as ImageIcon, Link2, ListChecks, Sparkles, Target, X } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -174,6 +175,7 @@ export default function CandidateDashboard() {
   const [dailyQuests, setDailyQuests] = useState<DailyQuest[]>([]);
   const [limitQuests, setLimitQuests] = useState<DailyQuest[]>([]);
   const [questLimit, setQuestLimit] = useState<DailyQuestLimitResponse | null>(null);
+  const [roadmap, setRoadmap] = useState<MemberRoadmap | null>(null);
   const [proofForms, setProofForms] = useState<Record<string, QuestProofFormState>>({});
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>('daily-quest');
@@ -212,11 +214,12 @@ export default function CandidateDashboard() {
   const loadData = useCallback(async () => {
     try {
       setLoading(true);
-      const [availableResult, myTasksResult, questsResult, limitResult] = await Promise.allSettled([
+      const [availableResult, myTasksResult, questsResult, limitResult, roadmapResult] = await Promise.allSettled([
         apiClient.getAvailableTasks(),
         apiClient.getMyTasks(),
         apiClient.getDailyQuests(),
         apiClient.getLimitQuests(),
+        apiClient.getMyRoadmap(),
       ]);
 
       if (availableResult.status === 'fulfilled') {
@@ -246,6 +249,13 @@ export default function CandidateDashboard() {
       } else {
         console.error('Failed to load limit quests:', limitResult.reason);
         setLimitQuests([]);
+      }
+
+      if (roadmapResult.status === 'fulfilled') {
+        setRoadmap(roadmapResult.value);
+      } else {
+        console.error('Failed to load roadmap progress:', roadmapResult.reason);
+        setRoadmap(null);
       }
     } finally {
       setLoading(false);
@@ -349,6 +359,9 @@ export default function CandidateDashboard() {
 
   const inProgressCount = myTasks.filter((task) => task.status === 'in_progress').length;
   const completedCount = myTasks.filter((task) => task.status === 'completed').length;
+  const roadmapCompletion = roadmap
+    ? `${Math.min(roadmap.current_week, roadmap.total_weeks)}/${roadmap.total_weeks}`
+    : completedCount;
   const resetAt = questLimit?.reset_at || dailyQuests[0]?.expires_at || (now ? getFallbackResetAt(now) : null);
   const generatedQuestCount = questLimit?.generated_count ?? dailyQuests.length;
   const maxQuestCount = questLimit?.max_quests ?? 5;
@@ -595,8 +608,8 @@ export default function CandidateDashboard() {
             <p className="text-2xl font-semibold text-[#FFA500] mt-1">{inProgressCount}</p>
           </div>
           <div className="bg-white rounded-xl p-4 border border-gray-200 shadow-sm">
-            <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Hoàn thành</p>
-            <p className="text-2xl font-semibold text-[#32CD32] mt-1">{completedCount}</p>
+            <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Hoàn thành lộ trình</p>
+            <p className="text-2xl font-semibold text-[#32CD32] mt-1">{roadmapCompletion}</p>
           </div>
         </div>
 
