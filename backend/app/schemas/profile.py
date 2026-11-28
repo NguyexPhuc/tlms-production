@@ -147,6 +147,59 @@ class UserBasicInfo(BaseModel):
         from_attributes = True
 
 
+class SkillCompetency(BaseModel):
+    """Current adaptive-learning state for one member skill."""
+    skill_key: str
+    mastery_score: float = 0.0
+    confidence: float = 0.0
+    current_difficulty: float = 1.0
+    attempts_count: int = 0
+    correct_count: int = 0
+    accuracy_percentage: float = 0.0
+    last_score: Optional[float] = None
+    weak_topics: List[str] = Field(default_factory=list)
+    strong_topics: List[str] = Field(default_factory=list)
+    last_evaluated_at: Optional[datetime] = None
+
+
+class QuestionAttemptSummary(BaseModel):
+    """Compact question-attempt history for mentor/admin review."""
+    id: UUID
+    question_title: str
+    skill_key: Optional[str] = None
+    topic: Optional[str] = None
+    difficulty: Optional[float] = None
+    score: Optional[float] = None
+    is_correct: Optional[bool] = None
+    response_time_seconds: Optional[float] = None
+    attempt_number: int
+    created_at: datetime
+
+
+class CompetencyOverview(BaseModel):
+    """Aggregated indicators calculated from real adaptive attempts."""
+    proficiency_level: str = "Chưa đánh giá"
+    average_mastery: float = 0.0
+    average_score: float = 0.0
+    overall_accuracy: float = 0.0
+    total_attempts: int = 0
+    evaluated_skills: int = 0
+    skills: List[SkillCompetency] = Field(default_factory=list)
+    recent_question_attempts: List[QuestionAttemptSummary] = Field(default_factory=list)
+
+
+class RoadmapProgressSummary(BaseModel):
+    """Current position in the member's eight-week roadmap."""
+    current_week: int = 0
+    total_weeks: int = 8
+    current_day: int = 0
+    total_days: int = 56
+    progress_percentage: float = 0.0
+    current_stage: Optional[str] = None
+    current_week_title: Optional[str] = None
+    current_skill_targets: List[str] = Field(default_factory=list)
+
+
 class ProfileResponse(BaseModel):
     """Complete user profile response"""
     user: UserBasicInfo
@@ -154,6 +207,8 @@ class ProfileResponse(BaseModel):
     evidence: List[ProfileEvidenceOut]
     recent_tasks: List[dict]  # Recent task submissions
     upcoming_schedules: List[dict]  # Upcoming work schedules
+    competency: CompetencyOverview = Field(default_factory=CompetencyOverview)
+    roadmap: Optional[RoadmapProgressSummary] = None
 
 
 class AvatarResponse(BaseModel):

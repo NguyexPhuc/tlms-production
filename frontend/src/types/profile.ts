@@ -136,10 +136,61 @@ export interface UpcomingSchedule {
   registration_type: string;
 }
 
+export interface SkillCompetency {
+  skill_key: string;
+  mastery_score: number;
+  confidence: number;
+  current_difficulty: number;
+  attempts_count: number;
+  correct_count: number;
+  accuracy_percentage: number;
+  last_score?: number | null;
+  weak_topics: string[];
+  strong_topics: string[];
+  last_evaluated_at?: string | null;
+}
+
+export interface QuestionAttemptSummary {
+  id: string;
+  question_title: string;
+  skill_key?: string | null;
+  topic?: string | null;
+  difficulty?: number | null;
+  score?: number | null;
+  is_correct?: boolean | null;
+  response_time_seconds?: number | null;
+  attempt_number: number;
+  created_at: string;
+}
+
+export interface CompetencyOverview {
+  proficiency_level: string;
+  average_mastery: number;
+  average_score: number;
+  overall_accuracy: number;
+  total_attempts: number;
+  evaluated_skills: number;
+  skills: SkillCompetency[];
+  recent_question_attempts: QuestionAttemptSummary[];
+}
+
+export interface RoadmapProgressSummary {
+  current_week: number;
+  total_weeks: number;
+  current_day: number;
+  total_days: number;
+  progress_percentage: number;
+  current_stage?: string | null;
+  current_week_title?: string | null;
+  current_skill_targets: string[];
+}
+
 export interface ProfileResponse {
   user: UserBasicInfo;
   stats: ProfileStats;
   evidence: ProfileEvidence[];
   recent_tasks: RecentTask[];
   upcoming_schedules: UpcomingSchedule[];
+  competency: CompetencyOverview;
+  roadmap?: RoadmapProgressSummary | null;
 }
