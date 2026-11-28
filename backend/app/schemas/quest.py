@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import List
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models.quest import DailyQuestDifficulty, DailyQuestStatus, DailyQuestType
 
@@ -31,6 +31,13 @@ class DailyQuestResponse(BaseModel):
     reviewed_at: datetime | None = None
     requires_image_proof: bool = False
     auto_pass_score: int = 70
+    question_format: str = "legacy"
+    topic: str | None = None
+    question_options: dict[str, str] | None = None
+    selected_option: str | None = None
+    code_snippet: str | None = None
+    question_image_url: str | None = None
+    answer_attempt_count: int = 0
 
     class Config:
         from_attributes = True
@@ -65,6 +72,23 @@ class DailyQuestCompleteResponse(BaseModel):
 
 class DailyQuestProofSubmitResponse(DailyQuestCompleteResponse):
     passed: bool
+
+
+class DailyQuestAnswerRequest(BaseModel):
+    selected_option: str = Field(..., min_length=1, max_length=1)
+
+    @field_validator("selected_option")
+    @classmethod
+    def normalize_selected_option(cls, value: str) -> str:
+        option = value.strip().upper()
+        if option not in {"A", "B", "C", "D"}:
+            raise ValueError("Đáp án phải là A, B, C hoặc D")
+        return option
+
+
+class DailyQuestAnswerResponse(DailyQuestCompleteResponse):
+    correct: bool
+    attempt_count: int
 
 
 class LimitQuestCreateRequest(BaseModel):

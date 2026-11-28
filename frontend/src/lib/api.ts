@@ -60,6 +60,7 @@ import {
 } from '@/types/question';
 import {
   DailyQuestCompleteResponse,
+  DailyQuestAnswerResponse,
   DailyQuestLimitResponse,
   DailyQuestListResponse,
   DailyQuestProofSubmitResponse,
@@ -696,6 +697,14 @@ class ApiClient {
 
   async completeDailyQuest(questId: string): Promise<DailyQuestCompleteResponse> {
     const response = await this.client.post<DailyQuestCompleteResponse>(`/quests/daily/${questId}/complete`);
+    return response.data;
+  }
+
+  async answerDailyQuest(questId: string, selectedOption: string): Promise<DailyQuestAnswerResponse> {
+    const response = await this.client.post<DailyQuestAnswerResponse>(
+      `/quests/daily/${questId}/answer`,
+      { selected_option: selectedOption }
+    );
     return response.data;
   }
 

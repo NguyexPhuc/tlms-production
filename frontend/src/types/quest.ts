@@ -25,6 +25,13 @@ export interface DailyQuest {
   reviewed_at?: string | null;
   requires_image_proof: boolean;
   auto_pass_score: number;
+  question_format: string;
+  topic?: string | null;
+  question_options?: Record<string, string> | null;
+  selected_option?: string | null;
+  code_snippet?: string | null;
+  question_image_url?: string | null;
+  answer_attempt_count: number;
 }
 
 export interface DailyQuestListResponse {
@@ -55,6 +62,11 @@ export interface DailyQuestCompleteResponse {
 
 export interface DailyQuestProofSubmitResponse extends DailyQuestCompleteResponse {
   passed: boolean;
+}
+
+export interface DailyQuestAnswerResponse extends DailyQuestCompleteResponse {
+  correct: boolean;
+  attempt_count: number;
 }
 
 export interface LimitQuestCreateRequest {

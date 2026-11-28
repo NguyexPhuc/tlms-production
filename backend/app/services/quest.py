@@ -209,12 +209,35 @@ class DailyQuestService:
 
         await self._expire_old_quests(db, now=now, user_id=user.id)
         removed_count = await self._remove_vague_unattempted_quests(db, user.id, start_at, reset_at)
+        removed_count += await self._remove_legacy_unattempted_quests(db, user.id, start_at, reset_at)
         if removed_count:
             await db.flush()
             logger.info("Replaced %s vague pending Daily Quests for %s", removed_count, user.email)
         quests = await self.generate_daily_quests(db, user, now=now, reset_at=reset_at)
 
         return await self._build_list_payload(db, user, quests, reset_at)
+
+    async def _remove_legacy_unattempted_quests(
+        self,
+        db: AsyncSession,
+        user_id: UUID,
+        start_at: datetime,
+        reset_at: datetime,
+    ) -> int:
+        """Replace untouched written quests with the current multiple-choice format."""
+        quests = await self._get_current_window_quests(db, user_id, start_at, reset_at)
+        removable = [
+            quest
+            for quest in quests
+            if quest.status == DailyQuestStatus.PENDING
+            and not quest.proof_text
+            and not quest.proof_link
+            and not quest.proof_image_url
+            and quest.question_format != "single_choice"
+        ]
+        for quest in removable:
+            await db.delete(quest)
+        return len(removable)
 
     async def _remove_vague_unattempted_quests(
         self,
@@ -312,6 +335,12 @@ class DailyQuestService:
                 created_at=current,
                 expires_at=expires_at,
                 auto_pass_score=get_settings().AI_AUTO_PASS_SCORE,
+                question_format="single_choice",
+                topic=item.get("topic"),
+                question_options=item["options"],
+                correct_option=item["correct_option"],
+                code_snippet=item.get("code_snippet"),
+                question_image_url=item.get("question_image_url"),
             )
             db.add(quest)
             quests.append(quest)
@@ -356,6 +385,74 @@ class DailyQuestService:
             raise BadRequestException("Daily Quest đã hết hạn")
 
         raise BadRequestException("Vui lòng nộp minh chứng để AI chấm điểm Daily Quest")
+
+    async def submit_daily_answer(
+        self,
+        db: AsyncSession,
+        quest_id: UUID,
+        user: User,
+        selected_option: str,
+    ) -> dict:
+        """Grade one Daily Quest choice without exposing the stored answer key."""
+        self._ensure_eligible_user(user)
+        now = self._now()
+        await self._expire_old_quests(db, now=now, user_id=user.id)
+
+        quest = (
+            await db.execute(
+                select(DailyQuest).where(
+                    DailyQuest.id == quest_id,
+                    DailyQuest.user_id == user.id,
+                    DailyQuest.quest_type == DailyQuestType.DAILY,
+                ).with_for_update()
+            )
+        ).scalar_one_or_none()
+        if not quest:
+            raise NotFoundException("Daily Quest not found")
+        if quest.status == DailyQuestStatus.EXPIRED or quest.expires_at <= now:
+            quest.status = DailyQuestStatus.EXPIRED
+            await db.commit()
+            raise BadRequestException("Daily Quest đã hết hạn")
+        if quest.question_format != "single_choice" or not quest.question_options or not quest.correct_option:
+            raise BadRequestException("Quest cũ chưa hỗ trợ trả lời trắc nghiệm")
+
+        option = selected_option.strip().upper()
+        if option not in quest.question_options:
+            raise BadRequestException("Đáp án phải là A, B, C hoặc D")
+        if quest.status == DailyQuestStatus.COMPLETED:
+            return {
+                "quest": quest,
+                "current_xp": user.current_xp,
+                "level": user.level,
+                "correct": True,
+                "attempt_count": quest.answer_attempt_count,
+            }
+
+        quest.selected_option = option
+        quest.answer_attempt_count += 1
+        quest.submitted_at = now
+        quest.reviewed_at = now
+        correct = option == quest.correct_option
+        quest.ai_score = 100.0 if correct else 0.0
+        quest.ai_feedback = "Đáp án chính xác." if correct else "Chưa chính xác. Hãy chọn lại trước khi quest hết hạn."
+
+        if correct:
+            quest.status = DailyQuestStatus.COMPLETED
+            quest.completed_at = now
+            await self._award_quest_xp(user, quest)
+        else:
+            quest.status = DailyQuestStatus.REJECTED
+
+        await db.commit()
+        await db.refresh(quest)
+        await db.refresh(user)
+        return {
+            "quest": quest,
+            "current_xp": user.current_xp,
+            "level": user.level,
+            "correct": correct,
+            "attempt_count": quest.answer_attempt_count,
+        }
 
     async def list_limit_quests(self, db: AsyncSession, user: User) -> dict:
         """Return Limit Quests assigned to the current user."""
@@ -726,22 +823,18 @@ class DailyQuestService:
             raise RuntimeError("AI_API_KEY/OPENAI_API_KEY/ANTHROPIC_API_KEY/GEMINI_API_KEY is not configured")
 
         prompt = (
-            "Hãy tạo Daily Quest bằng tiếng Việt cho thành viên đang học công nghệ thông tin. "
-            "Trả về đúng JSON có key quests. Mỗi quest bắt buộc có: title, objective, steps, "
-            "evidence, completion_criteria, format (scenario|multiple_choice|coding|short_answer), "
-            "topic, difficulty (easy|medium|hard), xp_reward. "
-            "steps là mảng gồm 3 hoặc 4 bước ngắn, cụ thể, bắt đầu bằng động từ. "
-            "objective phải chứa nguyên văn đề bài hoặc câu hỏi cụ thể, đủ dữ kiện để làm ngay mà không cần tự chọn chủ đề. "
-            "title phải gọi đúng công nghệ và vấn đề, ví dụ 'Backend: chặn hai người đặt cùng ghế', không dùng tiêu đề chung chung. "
-            "evidence phải nói chính xác "
-            "nội dung cần nhập, link hoặc ảnh cần nộp. completion_criteria phải là điều kiện có thể "
-            "kiểm tra được nhưng không tiết lộ đáp án. Tuyệt đối không dùng 'ôn lại test', 'củng cố kỹ năng hôm nay', "
-            "'tìm hiểu', 'thực hành có minh chứng' hoặc yêu cầu người học tự chọn kiến thức. "
-            "Nếu tạo 5 quest: phải có 2 câu tình huống thuộc Backend/Database/Frontend, 1 câu trắc nghiệm có đủ A/B/C/D "
-            "và chỉ một đáp án đúng, 1 bài code logic có tên hàm, Input, Output, ví dụ và ràng buộc, cùng 1 câu trả lời ngắn "
-            "bám vào kỹ năng yếu hoặc lộ trình. Không lặp chủ đề trong cùng bộ. "
-            "Điều chỉnh độ khó theo level: level 1-3 hỏi nền tảng và gợi ý rõ; level 4-6 yêu cầu transaction, concurrency, "
-            "state hoặc tối ưu; level 7+ yêu cầu thiết kế hệ thống, edge case và đánh đổi. Mỗi quest làm được trong 15-30 phút. "
+            "Hãy tạo bộ Daily Quest trắc nghiệm bằng tiếng Việt có dấu cho thành viên học công nghệ thông tin. "
+            "Trả về đúng JSON có key quests. Mỗi quest bắt buộc có: title, question, options là object đủ A/B/C/D, "
+            "correct_option là đúng một ký tự A-D, code_snippet (chuỗi rỗng nếu không có code), image_key "
+            "(seat_booking|frontend_request_race|none), topic, difficulty (easy|medium|hard), xp_reward. "
+            "Người học chỉ chọn một đáp án, tuyệt đối không yêu cầu giải thích, viết tự luận, tải ảnh hoặc nộp link. "
+            "Câu hỏi phải đủ dữ kiện, có một đáp án đúng rõ ràng và ba phương án nhiễu hợp lý; không tiết lộ đáp án trong title hoặc question. "
+            "Ít nhất hai câu phải là tình huống thực tế thuộc Backend, Frontend hoặc Database. Ít nhất một câu phải đưa đoạn code "
+            "ngắn trong code_snippet rồi hỏi kết quả, lỗi hoặc cách sửa đúng. Một câu nên kiểm tra logic/thuật toán qua code. "
+            "Ví dụ tình huống phù hợp: hai người đặt cùng ghế, webhook gửi lặp, request React trả về sai thứ tự, transaction deadlock. "
+            "Không dùng tiêu đề chung chung như 'ôn lại test', 'củng cố kỹ năng' hoặc 'tìm hiểu'. Không lặp chủ đề trong cùng bộ. "
+            "Điều chỉnh độ khó theo level: level 1-3 hỏi nền tảng; level 4-6 hỏi transaction, async state và tối ưu; "
+            "level 7+ hỏi thiết kế hệ thống, concurrency, cache và edge case. Mỗi câu làm được trong 2-5 phút. "
             f"Tạo đúng {count} quest phù hợp với hồ sơ sau:\n"
             f"{json.dumps(context, ensure_ascii=False)}"
         )
@@ -781,31 +874,35 @@ class DailyQuestService:
                                                     "type": "object",
                                                     "properties": {
                                                         "title": {"type": "string"},
-                                                        "format": {
-                                                            "type": "string",
-                                                            "enum": ["scenario", "multiple_choice", "coding", "short_answer"],
-                                                        },
                                                         "topic": {"type": "string"},
-                                                        "objective": {"type": "string"},
-                                                        "steps": {
-                                                            "type": "array",
-                                                            "items": {"type": "string"},
-                                                            "minItems": 3,
-                                                            "maxItems": 4,
+                                                        "question": {"type": "string"},
+                                                        "options": {
+                                                            "type": "object",
+                                                            "properties": {
+                                                                "A": {"type": "string"},
+                                                                "B": {"type": "string"},
+                                                                "C": {"type": "string"},
+                                                                "D": {"type": "string"},
+                                                            },
+                                                            "required": ["A", "B", "C", "D"],
                                                         },
-                                                        "evidence": {"type": "string"},
-                                                        "completion_criteria": {"type": "string"},
+                                                        "correct_option": {"type": "string", "enum": ["A", "B", "C", "D"]},
+                                                        "code_snippet": {"type": "string"},
+                                                        "image_key": {
+                                                            "type": "string",
+                                                            "enum": ["seat_booking", "frontend_request_race", "none"],
+                                                        },
                                                         "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]},
                                                         "xp_reward": {"type": "integer"},
                                                     },
                                                     "required": [
                                                         "title",
-                                                        "format",
                                                         "topic",
-                                                        "objective",
-                                                        "steps",
-                                                        "evidence",
-                                                        "completion_criteria",
+                                                        "question",
+                                                        "options",
+                                                        "correct_option",
+                                                        "code_snippet",
+                                                        "image_key",
                                                         "difficulty",
                                                         "xp_reward"
                                                     ],
@@ -899,17 +996,23 @@ class DailyQuestService:
         normalized: List[Dict[str, Any]] = []
         for item in items:
             title = str(item.get("title", "")).strip()
-            quest_format = str(item.get("format", "")).lower().strip()
             topic = str(item.get("topic", "")).strip()
-            description = self._build_clear_description(item)
-            if not title or not description or quest_format not in {
-                "scenario",
-                "multiple_choice",
-                "coding",
-                "short_answer",
-            }:
+            question = str(item.get("question") or item.get("objective") or "").strip()
+            raw_options = item.get("options")
+            if not isinstance(raw_options, dict):
                 continue
-            if not self._is_specific_quest_item(item, title, quest_format):
+            options_raw = {
+                str(key).strip().upper(): value
+                for key, value in raw_options.items()
+            }
+            options = {
+                key: str(options_raw.get(key) or "").strip()
+                for key in ("A", "B", "C", "D")
+            }
+            correct_option = str(item.get("correct_option") or "").strip().upper()
+            if not title or not question or not all(options.values()) or correct_option not in options:
+                continue
+            if not self._is_specific_quest_item(item, title, "multiple_choice"):
                 logger.warning("Rejected unclear or malformed Daily Quest generated by AI: %s", title[:120])
                 continue
 
@@ -935,9 +1038,13 @@ class DailyQuestService:
             normalized.append(
                 {
                     "title": title[:255],
-                    "description": description,
-                    "format": quest_format,
+                    "description": question[:2000],
+                    "format": "multiple_choice",
                     "topic": topic[:100],
+                    "options": options,
+                    "correct_option": correct_option,
+                    "code_snippet": str(item.get("code_snippet") or "").strip()[:4000] or None,
+                    "question_image_url": self._resolve_question_image(str(item.get("image_key") or "")),
                     "difficulty": DailyQuestDifficulty(difficulty),
                     "xp_reward": max(5, min(xp_reward, 100)),
                 }
@@ -948,11 +1055,11 @@ class DailyQuestService:
         if self._is_vague_title(title):
             return False
 
-        objective = str(item.get("objective") or "").strip()
-        if len(title) < 12 or len(objective) < 80:
+        objective = str(item.get("question") or item.get("objective") or "").strip()
+        if len(title) < 12 or len(objective) < 40:
             return False
 
-        content = f"{title}\n{objective}\n{item.get('evidence', '')}".casefold()
+        content = f"{title}\n{objective}\n{item.get('code_snippet', '')}".casefold()
         technical_markers = (
             "backend",
             "front-end",
@@ -986,14 +1093,21 @@ class DailyQuestService:
         if not any(marker in content for marker in technical_markers):
             return False
 
-        if quest_format == "multiple_choice":
-            return all(
-                re.search(rf"(?:^|\n)\s*{option}\s*[.):\-]\s+", objective, re.IGNORECASE)
-                for option in "ABCD"
-            )
-        if quest_format == "coding":
-            return "input" in content and "output" in content and ("ví dụ" in content or "example" in content)
-        return True
+        options = item.get("options")
+        correct_option = str(item.get("correct_option") or "").strip().upper()
+        return (
+            quest_format == "multiple_choice"
+            and isinstance(options, dict)
+            and all(str(options.get(option) or "").strip() for option in "ABCD")
+            and correct_option in {"A", "B", "C", "D"}
+        )
+
+    @staticmethod
+    def _resolve_question_image(image_key: str) -> str | None:
+        return {
+            "seat_booking": "/daily-quest/seat-booking-race.png",
+            "frontend_request_race": "/daily-quest/frontend-request-race.png",
+        }.get(image_key.strip().lower())
 
     def _select_quest_mix(
         self,
@@ -1001,30 +1115,26 @@ class DailyQuestService:
         fallback_items: List[Dict[str, Any]],
         count: int,
     ) -> List[Dict[str, Any]]:
-        target_formats = ["scenario", "scenario", "multiple_choice", "coding", "short_answer"][:count]
-        available_ai = list(ai_items)
-        available_fallback = list(fallback_items)
+        available = [*ai_items, *fallback_items]
         selected: List[Dict[str, Any]] = []
+        used_topics: set[str] = set()
 
-        for target_format in target_formats:
-            item = next((candidate for candidate in available_ai if candidate.get("format") == target_format), None)
-            if item is not None:
-                available_ai.remove(item)
-            else:
-                item = next(
-                    (candidate for candidate in available_fallback if candidate.get("format") == target_format),
-                    None,
-                )
-                if item is not None:
-                    available_fallback.remove(item)
-            if item is not None and item["title"] not in {quest["title"] for quest in selected}:
-                selected.append(item)
+        def add_item(item: Dict[str, Any] | None) -> None:
+            if item is None or len(selected) >= count:
+                return
+            topic = str(item.get("topic") or "").casefold()
+            if item["title"] in {quest["title"] for quest in selected} or (topic and topic in used_topics):
+                return
+            selected.append(item)
+            if topic:
+                used_topics.add(topic)
 
-        for item in [*available_ai, *available_fallback]:
+        add_item(next((item for item in available if item.get("code_snippet")), None))
+        add_item(next((item for item in available if item.get("question_image_url")), None))
+        for item in available:
             if len(selected) >= count:
                 break
-            if item["title"] not in {quest["title"] for quest in selected}:
-                selected.append(item)
+            add_item(item)
         return selected[:count]
 
     def _build_clear_description(self, item: Dict[str, Any]) -> str:
@@ -1064,12 +1174,7 @@ class DailyQuestService:
         )
 
     def _fallback_items(self, user: User, context: Dict[str, Any], count: int) -> List[Dict[str, Any]]:
-        if user.level <= 3:
-            templates = self._beginner_quest_templates()
-        elif user.level <= 6:
-            templates = self._intermediate_quest_templates()
-        else:
-            templates = self._advanced_quest_templates()
+        templates = self._multiple_choice_templates(user.level)
 
         items: List[Dict[str, Any]] = []
         for index in range(count):
@@ -1078,14 +1183,239 @@ class DailyQuestService:
             items.append(
                 {
                     "title": template["title"],
-                    "description": self._build_clear_description(template),
-                    "format": template["format"],
+                    "description": template["question"],
+                    "format": "multiple_choice",
                     "topic": template["topic"],
+                    "options": template["options"],
+                    "correct_option": template["correct_option"],
+                    "code_snippet": template.get("code_snippet"),
+                    "question_image_url": self._resolve_question_image(template.get("image_key", "")),
                     "difficulty": difficulty,
                     "xp_reward": self._default_xp(difficulty.value, user.level),
                 }
             )
         return items
+
+    def _multiple_choice_templates(self, level: int) -> List[Dict[str, Any]]:
+        """Deterministic, gradeable fallback questions grouped by learner level."""
+        if level <= 3:
+            return [
+                {
+                    "title": "Backend: hai người cùng đặt ghế A10",
+                    "topic": "backend_concurrency",
+                    "question": "Hai request cùng đặt ghế A10 và đều đọc thấy ghế còn trống. Cách nào bảo đảm chỉ một booking được tạo?",
+                    "options": {
+                        "A": "Chỉ vô hiệu hóa nút Đặt vé trên frontend",
+                        "B": "Dùng transaction và UNIQUE(show_id, seat_code), rồi xử lý lỗi xung đột",
+                        "C": "Cho request thứ hai chờ 500 ms rồi INSERT",
+                        "D": "Tạo cả hai booking và để admin xóa thủ công",
+                    },
+                    "correct_option": "B",
+                    "image_key": "seat_booking",
+                    "difficulty": DailyQuestDifficulty.EASY,
+                },
+                {
+                    "title": "Frontend: ngăn form gửi hai lần",
+                    "topic": "frontend_state",
+                    "question": "Trong React, người dùng bấm nút Lưu liên tục khi request đầu chưa hoàn tất. Cách xử lý phù hợp nhất là gì?",
+                    "options": {
+                        "A": "Đặt isSubmitting=true, khóa nút và mở lại trong finally",
+                        "B": "Xóa nút ngay sau lần bấm đầu tiên",
+                        "C": "Gửi cả hai request rồi chỉ hiển thị response cuối",
+                        "D": "Dùng setTimeout 1 giây trước mỗi request",
+                    },
+                    "correct_option": "A",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.EASY,
+                },
+                {
+                    "title": "SQL: giữ cả người chưa có task",
+                    "topic": "sql_join",
+                    "question": "Cần liệt kê toàn bộ users, kể cả người chưa có task. Câu JOIN nào phù hợp?",
+                    "options": {
+                        "A": "INNER JOIN tasks ON tasks.user_id = users.id",
+                        "B": "LEFT JOIN tasks ON tasks.user_id = users.id",
+                        "C": "CROSS JOIN tasks",
+                        "D": "Chỉ SELECT từ tasks",
+                    },
+                    "correct_option": "B",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.EASY,
+                },
+                {
+                    "title": "Code: kiểm tra số chẵn đúng cách",
+                    "topic": "javascript_logic",
+                    "question": "Hàm JavaScript nào trả về true khi n là số chẵn và false khi n là số lẻ?",
+                    "code_snippet": "function isEven(n) {\n  // Chọn phần thân đúng\n}",
+                    "options": {
+                        "A": "return n / 2;",
+                        "B": "return n % 2 === 0;",
+                        "C": "return n % 2 === 1;",
+                        "D": "return n > 2;",
+                    },
+                    "correct_option": "B",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.EASY,
+                },
+                {
+                    "title": "API: chọn mã lỗi khi không tìm thấy",
+                    "topic": "http_status",
+                    "question": "GET /users/999 không tìm thấy người dùng. Backend nên trả HTTP status nào?",
+                    "options": {"A": "200", "B": "201", "C": "404", "D": "500"},
+                    "correct_option": "C",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.EASY,
+                },
+            ]
+
+        if level <= 6:
+            return [
+                {
+                    "title": "Backend: webhook thanh toán gửi lặp",
+                    "topic": "backend_idempotency",
+                    "question": "Cổng thanh toán gửi cùng event_id ba lần. Thiết kế nào ngăn hệ thống tạo ba hóa đơn?",
+                    "options": {
+                        "A": "Lưu event_id với UNIQUE constraint và xử lý trong cùng transaction",
+                        "B": "Bỏ qua mọi webhook đến trong vòng một giây",
+                        "C": "Chỉ kiểm tra số tiền ở frontend",
+                        "D": "Luôn tạo hóa đơn rồi chạy cron xóa bản trùng",
+                    },
+                    "correct_option": "A",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.MEDIUM,
+                },
+                {
+                    "title": "Frontend: response cũ ghi đè kết quả mới",
+                    "topic": "frontend_async_state",
+                    "question": "Request tìm 'react' trả về sau request tìm 're' và ghi đè giao diện. Cách sửa an toàn nhất là gì?",
+                    "options": {
+                        "A": "Dùng AbortController hủy request cũ hoặc bỏ qua response có requestId cũ",
+                        "B": "Thêm setTimeout giống nhau cho mọi request",
+                        "C": "Luôn hiển thị response đến cuối cùng",
+                        "D": "Tắt ô tìm kiếm sau ký tự đầu tiên",
+                    },
+                    "correct_option": "A",
+                    "image_key": "frontend_request_race",
+                    "difficulty": DailyQuestDifficulty.MEDIUM,
+                },
+                {
+                    "title": "PostgreSQL: trừ tồn kho an toàn",
+                    "topic": "database_atomic_update",
+                    "question": "Sản phẩm còn 1 món nhưng hai request cùng mua. Câu lệnh nào giảm tồn kho nguyên tử và không bán âm?",
+                    "options": {
+                        "A": "SELECT stock rồi UPDATE ở hai request riêng biệt",
+                        "B": "UPDATE products SET stock=stock-1 WHERE id=:id AND stock>0 RETURNING stock",
+                        "C": "UPDATE products SET stock=0 WHERE id=:id",
+                        "D": "Đọc stock vào cache rồi ghi lại cuối ngày",
+                    },
+                    "correct_option": "B",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.MEDIUM,
+                },
+                {
+                    "title": "Code: sửa lỗi đếm phần tử bất đồng bộ",
+                    "topic": "javascript_async",
+                    "question": "Đoạn code dưới đây in ra 0 trước khi API hoàn tất. Cách sửa phù hợp nhất là gì?",
+                    "code_snippet": "let total = 0;\nfetch('/api/tasks').then(r => r.json()).then(items => { total = items.length; });\nconsole.log(total);",
+                    "options": {
+                        "A": "Thêm total++ ngay sau fetch",
+                        "B": "Dùng await fetch/await json trong hàm async rồi mới console.log",
+                        "C": "Đổi let thành var",
+                        "D": "Gọi console.log hai lần",
+                    },
+                    "correct_option": "B",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.MEDIUM,
+                },
+                {
+                    "title": "Database: tránh deadlock chuyển tiền",
+                    "topic": "database_deadlock",
+                    "question": "Hai transaction chuyển tiền khóa hai tài khoản theo thứ tự ngược nhau. Cách giảm nguy cơ deadlock tốt nhất là gì?",
+                    "options": {
+                        "A": "Luôn khóa các account theo cùng thứ tự ID và retry khi deadlock",
+                        "B": "Bỏ transaction để request chạy nhanh hơn",
+                        "C": "Khóa toàn bộ bảng accounts vĩnh viễn",
+                        "D": "Chuyển mọi xử lý sang frontend",
+                    },
+                    "correct_option": "A",
+                    "image_key": "none",
+                    "difficulty": DailyQuestDifficulty.HARD,
+                },
+            ]
+
+        return [
+            {
+                "title": "Backend: giữ một ghế trên nhiều API instance",
+                "topic": "distributed_locking",
+                "question": "Ba API instance cùng xử lý yêu cầu giữ ghế A10. Thiết kế nào bảo vệ tính nhất quán tốt nhất?",
+                "options": {
+                    "A": "Dùng biến isLocked trong bộ nhớ của từng instance",
+                    "B": "Dùng constraint/transaction ở database hoặc distributed lock có TTL và fencing token",
+                    "C": "Route mọi request đến instance đầu tiên bằng IP cố định",
+                    "D": "Cho cả ba giữ ghế rồi chọn ngẫu nhiên một booking",
+                },
+                "correct_option": "B",
+                "image_key": "seat_booking",
+                "difficulty": DailyQuestDifficulty.HARD,
+            },
+            {
+                "title": "Next.js: cache dữ liệu theo người dùng",
+                "topic": "nextjs_caching",
+                "question": "Dashboard chứa dữ liệu riêng của từng user. Cấu hình nào tránh trả nhầm cache giữa các tài khoản?",
+                "options": {
+                    "A": "Cache public toàn bộ HTML trong 24 giờ",
+                    "B": "Dùng no-store/dynamic cho dữ liệu cá nhân hoặc cache key có user identity",
+                    "C": "Xóa cookie sau mỗi request",
+                    "D": "Dùng cùng một cache key cho mọi user để tiết kiệm RAM",
+                },
+                "correct_option": "B",
+                "image_key": "none",
+                "difficulty": DailyQuestDifficulty.HARD,
+            },
+            {
+                "title": "PostgreSQL: khóa hàng khi cập nhật số dư",
+                "topic": "postgresql_locking",
+                "question": "Transaction cần đọc số dư rồi cập nhật dựa trên giá trị vừa đọc. Cách nào ngăn lost update?",
+                "options": {
+                    "A": "SELECT ... FOR UPDATE trong transaction hoặc UPDATE nguyên tử có điều kiện",
+                    "B": "SELECT thường rồi chờ ngẫu nhiên trước UPDATE",
+                    "C": "Đặt isolation level READ UNCOMMITTED",
+                    "D": "Lưu số dư tạm trong localStorage",
+                },
+                "correct_option": "A",
+                "image_key": "none",
+                "difficulty": DailyQuestDifficulty.HARD,
+            },
+            {
+                "title": "Code: phát hiện lỗi LRU Cache",
+                "topic": "algorithm_lru",
+                "question": "Trong LRU Cache, get(key) tìm thấy giá trị nhưng không chuyển key lên vị trí mới nhất. Lỗi hành vi nào sẽ xảy ra?",
+                "code_snippet": "get(key) {\n  if (!this.map.has(key)) return -1;\n  return this.map.get(key).value; // thiếu cập nhật thứ tự sử dụng\n}",
+                "options": {
+                    "A": "Key vừa được đọc vẫn có thể bị loại bỏ như key ít dùng nhất",
+                    "B": "Cache tự tăng capacity",
+                    "C": "Mọi key sẽ bị nhân đôi",
+                    "D": "get luôn trả về undefined",
+                },
+                "correct_option": "A",
+                "image_key": "none",
+                "difficulty": DailyQuestDifficulty.HARD,
+            },
+            {
+                "title": "API: bảo vệ thao tác tạo đơn khi retry",
+                "topic": "api_idempotency",
+                "question": "Client timeout rồi retry POST /orders. Cơ chế nào vừa chống tạo trùng vừa trả lại kết quả cũ?",
+                "options": {
+                    "A": "Idempotency-Key, lưu fingerprint và response theo key trong transaction",
+                    "B": "Chặn toàn bộ POST từ cùng IP trong một phút",
+                    "C": "Đổi POST thành GET nhưng vẫn ghi database",
+                    "D": "Tạo order mới cho mỗi retry và gộp vào cuối ngày",
+                },
+                "correct_option": "A",
+                "image_key": "none",
+                "difficulty": DailyQuestDifficulty.HARD,
+            },
+        ]
 
     def _beginner_quest_templates(self) -> List[Dict[str, Any]]:
         return [
