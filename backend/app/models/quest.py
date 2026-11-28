@@ -4,7 +4,7 @@ from datetime import datetime
 from enum import Enum
 
 import pytz
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, Enum as SQLEnum
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, JSON, String, Text, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 
@@ -81,6 +81,14 @@ class DailyQuest(Base):
     reviewed_at = Column(DateTime, nullable=True)
     requires_image_proof = Column(Boolean, default=False, nullable=False)
     auto_pass_score = Column(Integer, default=70, nullable=False)
+    question_format = Column(String(30), default="legacy", nullable=False)
+    topic = Column(String(100), nullable=True)
+    question_options = Column(JSON, nullable=True)
+    correct_option = Column(String(1), nullable=True)
+    selected_option = Column(String(1), nullable=True)
+    code_snippet = Column(Text, nullable=True)
+    question_image_url = Column(String(500), nullable=True)
+    answer_attempt_count = Column(Integer, default=0, nullable=False)
 
     user = relationship("User", foreign_keys=[user_id], backref="daily_quests")
     created_by = relationship("User", foreign_keys=[created_by_id])

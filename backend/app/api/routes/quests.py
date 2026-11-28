@@ -16,6 +16,8 @@ from app.core.exceptions import BadRequestException, ForbiddenException, NotFoun
 from app.models.quest import DailyQuest
 from app.models.user import User
 from app.schemas.quest import (
+    DailyQuestAnswerRequest,
+    DailyQuestAnswerResponse,
     DailyQuestCompleteResponse,
     DailyQuestLimitResponse,
     DailyQuestListResponse,
@@ -154,3 +156,19 @@ async def complete_daily_quest(
 ):
     """Complete one active Daily Quest and grant XP."""
     return await daily_quest_service.complete_quest(db, quest_id, current_user)
+
+
+@router.post("/daily/{quest_id:uuid}/answer", response_model=DailyQuestAnswerResponse)
+async def answer_daily_quest(
+    quest_id: UUID,
+    data: DailyQuestAnswerRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Submit one A-D answer and grade it deterministically on the server."""
+    return await daily_quest_service.submit_daily_answer(
+        db,
+        quest_id,
+        current_user,
+        data.selected_option,
+    )

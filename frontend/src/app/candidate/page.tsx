@@ -6,6 +6,7 @@ import { DailyQuest, DailyQuestLimitResponse, DailyQuestListResponse } from '@/t
 import { Task, UserTask } from '@/types/task';
 import { MemberRoadmap } from '@/types/development';
 import { CheckCircle2, ChevronRight, FileCheck2, Image as ImageIcon, Link2, ListChecks, Sparkles, Target, X } from 'lucide-react';
+import Image from 'next/image';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
@@ -177,6 +178,7 @@ export default function CandidateDashboard() {
   const [questLimit, setQuestLimit] = useState<DailyQuestLimitResponse | null>(null);
   const [roadmap, setRoadmap] = useState<MemberRoadmap | null>(null);
   const [proofForms, setProofForms] = useState<Record<string, QuestProofFormState>>({});
+  const [questAnswers, setQuestAnswers] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<ActiveTab>('daily-quest');
   const [submittingQuestId, setSubmittingQuestId] = useState<string | null>(null);
@@ -349,6 +351,30 @@ export default function CandidateDashboard() {
     }
   };
 
+  const handleSubmitDailyAnswer = async (quest: DailyQuest) => {
+    const selectedOption = questAnswers[quest.id] || quest.selected_option;
+    if (!selectedOption) {
+      alert('Vui lòng chọn một đáp án A, B, C hoặc D');
+      return;
+    }
+
+    try {
+      setSubmittingQuestId(quest.id);
+      const result = await apiClient.answerDailyQuest(quest.id, selectedOption);
+      setQuestStats({ xp: result.current_xp, level: result.level });
+      updateUser({ current_xp: result.current_xp, level: result.level });
+      setDailyQuests((current) => current.map((item) => (item.id === quest.id ? result.quest : item)));
+      setSelectedQuest(result.quest);
+      const questsData = await apiClient.getDailyQuests();
+      applyQuestPayload(questsData);
+      void refreshUser();
+    } catch (error: any) {
+      alert(error.response?.data?.detail || 'Không thể nộp đáp án Daily Quest');
+    } finally {
+      setSubmittingQuestId(null);
+    }
+  };
+
   if (isLoading || !user) {
     return (
       <div className="min-h-screen bg-gray-50 flex items-center justify-center">
@@ -406,6 +432,9 @@ export default function CandidateDashboard() {
             <span className={`px-2 py-0.5 text-xs font-medium rounded ${QUEST_STATUS_COLORS[quest.status]}`}>
               {QUEST_STATUS_LABELS[quest.status]}
             </span>
+            {quest.question_format === 'single_choice' && (
+              <span className="rounded bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">Trắc nghiệm</span>
+            )}
           </div>
           <ChevronRight className="h-4 w-4 flex-none text-gray-400 transition-transform group-hover:translate-x-0.5 group-hover:text-[#1E90FF]" />
         </div>
@@ -425,7 +454,10 @@ export default function CandidateDashboard() {
     const canSubmit = quest.status === 'pending' || quest.status === 'in_progress' || quest.status === 'rejected';
     const isSubmitting = submittingQuestId === quest.id;
     const form = getQuestForm(quest.id);
-
+    const isMultipleChoiceQuest = quest.quest_type === 'daily'
+      && quest.question_format === 'single_choice'
+      && Boolean(quest.question_options);
+    const selectedAnswer = questAnswers[quest.id] || quest.selected_option || '';
     const detailSections = parseQuestDetails(quest.description);
     const answerMode = getQuestAnswerMode(quest);
     const answerLabel = answerMode === 'coding' ? 'Code và kết quả chạy thử' : answerMode === 'multiple_choice' ? 'Đáp án của bạn' : 'Câu trả lời của bạn';
@@ -457,101 +489,162 @@ export default function CandidateDashboard() {
             {QUEST_STATUS_LABELS[quest.status]}
           </span>
           <span className="text-sm font-semibold text-emerald-600">+{quest.xp_reward} XP</span>
-          <span className="text-xs text-gray-500">Cần đạt {quest.auto_pass_score}/100</span>
+          {isMultipleChoiceQuest && <span className="rounded bg-blue-50 px-2 py-1 text-xs font-medium text-blue-700">Chọn 1 đáp án</span>}
+          {!isMultipleChoiceQuest && <span className="text-xs text-gray-500">Cần đạt {quest.auto_pass_score}/100</span>}
           <span className="ml-0 text-xs text-gray-500 sm:ml-auto">Hết hạn: {formatDateTime(quest.expires_at)}</span>
         </div>
 
-        <div className="divide-y divide-gray-100 border-y border-gray-100">
-          {detailSections.map((section) => (
-            <section key={section.kind} className="grid gap-2 py-4 sm:grid-cols-[180px_1fr] sm:gap-5">
-              <div className="flex items-center gap-2 font-medium text-gray-900">
-                <span className="text-[#1E90FF]">{sectionIcon(section.kind)}</span>
-                <h3 className="text-sm">{section.title}</h3>
-              </div>
-              <p className="whitespace-pre-line text-sm leading-6 text-gray-700">{section.content}</p>
-            </section>
-          ))}
-        </div>
-
-          {quest.ai_feedback && (
-            <div className={`border-l-4 px-4 py-3 text-sm ${quest.status === 'rejected' ? 'border-red-400 bg-red-50 text-red-800' : 'border-violet-400 bg-violet-50 text-violet-800'}`}>
-              <p className="font-semibold">{quest.status === 'rejected' ? 'AI nhận xét - bạn cần bổ sung' : 'AI nhận xét'}</p>
-              <p className="mt-1 leading-5">{quest.ai_feedback}</p>
-              {quest.ai_score !== null && quest.ai_score !== undefined && (
-                <p className="mt-2 font-medium">Điểm hiện tại: {quest.ai_score.toFixed(1)}/100</p>
-              )}
-            </div>
-          )}
-
-          {quest.proof_link && (
-            <a href={quest.proof_link} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 truncate text-sm text-[#1E90FF] hover:underline">
-              <Link2 className="h-4 w-4 flex-none" />
-              {quest.proof_link}
-            </a>
-          )}
-
-          {quest.proof_image_url && (
-            <button
-              type="button"
-              onClick={() => apiClient.viewQuestProof(quest.id, quest.proof_image_name || 'quest-proof')}
-              className="flex items-center gap-2 text-sm text-[#1E90FF] hover:underline"
-            >
-              <ImageIcon className="h-4 w-4" />
-              {quest.proof_image_name || 'Ảnh minh chứng'}
-            </button>
-          )}
-
-          {canSubmit ? (
-            <div className="grid gap-4 border-t border-gray-100 pt-5 md:grid-cols-[1fr_1fr]">
-              <div>
-                <label className="mb-1 block text-sm font-medium text-gray-800">{answerLabel}</label>
-                <textarea
-                  value={form.proofText}
-                  onChange={(event) => updateQuestForm(quest.id, { proofText: event.target.value })}
-                  rows={answerMode === 'coding' ? 12 : 6}
-                  spellCheck={answerMode !== 'coding'}
-                  placeholder={answerPlaceholder}
-                  className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm ${answerMode === 'coding' ? 'font-mono' : ''}`}
+        {isMultipleChoiceQuest ? (
+          <div className="space-y-5">
+            {quest.question_image_url && (
+              <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-gray-200 bg-white">
+                <Image
+                  src={quest.question_image_url}
+                  alt={`Minh họa cho câu hỏi ${quest.title}`}
+                  fill
+                  sizes="(max-width: 768px) 100vw, 720px"
+                  className="object-contain"
                 />
-                <p className="mt-1 text-xs leading-5 text-gray-500">{answerHint}</p>
               </div>
-              <div className="space-y-2">
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-800">Link minh chứng</label>
-                  <input
-                    type="url"
-                    value={form.proofLink}
-                    onChange={(event) => updateQuestForm(quest.id, { proofLink: event.target.value })}
-                    placeholder="https://..."
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-sm font-medium text-gray-800">
-                    Ảnh minh chứng{quest.requires_image_proof ? ' *' : ''}
+            )}
+            <div>
+              <p className="text-xs font-semibold uppercase text-gray-500">Câu hỏi</p>
+              <p className="mt-2 whitespace-pre-line text-base font-medium leading-7 text-gray-900">{quest.description}</p>
+            </div>
+            {quest.code_snippet && (
+              <pre className="overflow-x-auto rounded-lg border border-slate-700 bg-slate-950 p-4 text-sm leading-6 text-slate-100">
+                <code>{quest.code_snippet}</code>
+              </pre>
+            )}
+            <fieldset className="space-y-3" disabled={!canSubmit || isSubmitting}>
+              <legend className="mb-2 text-sm font-semibold text-gray-900">Chọn đáp án đúng</legend>
+              {Object.entries(quest.question_options || {}).map(([key, value]) => {
+                const isSelected = selectedAnswer === key;
+                const selectedResultClass = quest.status === 'completed'
+                  ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                  : quest.status === 'rejected'
+                    ? 'border-red-400 bg-red-50 text-red-900'
+                    : 'border-[#1E90FF] bg-blue-50 text-blue-900';
+                const looksLikeCode = /[{}();=>]|\b(return|const|let|SELECT|UPDATE|JOIN)\b/i.test(value);
+                return (
+                  <label
+                    key={key}
+                    className={`flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors ${
+                      isSelected ? selectedResultClass : 'border-gray-200 bg-white text-gray-700 hover:border-blue-300 hover:bg-blue-50/40'
+                    } ${!canSubmit ? 'cursor-default' : ''}`}
+                  >
+                    <input
+                      type="radio"
+                      name={`quest-${quest.id}`}
+                      value={key}
+                      checked={isSelected}
+                      onChange={() => setQuestAnswers((current) => ({ ...current, [quest.id]: key }))}
+                      className="mt-1 h-4 w-4 border-gray-300 text-[#1E90FF] focus:ring-[#1E90FF]"
+                    />
+                    <span className="flex h-6 w-6 flex-none items-center justify-center rounded bg-slate-100 text-xs font-bold text-slate-700">{key}</span>
+                    <span className={`min-w-0 text-sm leading-6 ${looksLikeCode ? 'whitespace-pre-wrap font-mono' : ''}`}>{value}</span>
                   </label>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(event) => updateQuestForm(quest.id, { proofImage: event.target.files?.[0] || null })}
-                    className="block w-full text-xs text-gray-600 file:mr-3 file:px-3 file:py-1.5 file:rounded-md file:border-0 file:bg-slate-100 file:text-slate-700"
-                  />
-                </div>
-                <button
-                  onClick={() => handleSubmitQuestProof(quest)}
-                  disabled={isSubmitting}
-                  className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-[#32CD32] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#22c55e] disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  {isSubmitting ? 'AI đang chấm...' : quest.status === 'rejected' ? 'Nộp lại minh chứng' : 'Nộp minh chứng'}
-                </button>
+                );
+              })}
+            </fieldset>
+            {quest.ai_feedback && (
+              <div className={`border-l-4 px-4 py-3 text-sm ${quest.status === 'completed' ? 'border-emerald-500 bg-emerald-50 text-emerald-800' : 'border-red-400 bg-red-50 text-red-800'}`}>
+                <p className="font-semibold">{quest.ai_feedback}</p>
+                <p className="mt-1">Số lần trả lời: {quest.answer_attempt_count}</p>
               </div>
+            )}
+            {canSubmit ? (
+              <button
+                type="button"
+                onClick={() => handleSubmitDailyAnswer(quest)}
+                disabled={isSubmitting || !selectedAnswer}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#1E90FF] px-4 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#1a7de0] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {isSubmitting ? 'Đang chấm...' : quest.status === 'rejected' ? 'Chọn lại và nộp' : 'Nộp đáp án'}
+              </button>
+            ) : (
+              <p className="text-sm font-medium text-emerald-700">
+                {quest.status === 'completed' ? 'Đã hoàn thành Daily Quest.' : 'Daily Quest đã hết hạn.'}
+              </p>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="divide-y divide-gray-100 border-y border-gray-100">
+              {detailSections.map((section) => (
+                <section key={section.kind} className="grid gap-2 py-4 sm:grid-cols-[180px_1fr] sm:gap-5">
+                  <div className="flex items-center gap-2 font-medium text-gray-900">
+                    <span className="text-[#1E90FF]">{sectionIcon(section.kind)}</span>
+                    <h3 className="text-sm">{section.title}</h3>
+                  </div>
+                  <p className="whitespace-pre-line text-sm leading-6 text-gray-700">{section.content}</p>
+                </section>
+              ))}
             </div>
-          ) : (
-            <div className="text-sm text-gray-500">
-              {quest.status === 'completed' ? 'Quest đã hoàn thành.' : quest.status === 'expired' ? 'Quest đã hết hạn.' : 'Minh chứng đang được xử lý.'}
-            </div>
-          )}
+
+            {quest.ai_feedback && (
+              <div className={`border-l-4 px-4 py-3 text-sm ${quest.status === 'rejected' ? 'border-red-400 bg-red-50 text-red-800' : 'border-violet-400 bg-violet-50 text-violet-800'}`}>
+                <p className="font-semibold">{quest.status === 'rejected' ? 'AI nhận xét - bạn cần bổ sung' : 'AI nhận xét'}</p>
+                <p className="mt-1 leading-5">{quest.ai_feedback}</p>
+                {quest.ai_score !== null && quest.ai_score !== undefined && (
+                  <p className="mt-2 font-medium">Điểm hiện tại: {quest.ai_score.toFixed(1)}/100</p>
+                )}
+              </div>
+            )}
+
+            {quest.proof_link && (
+              <a href={quest.proof_link} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 truncate text-sm text-[#1E90FF] hover:underline">
+                <Link2 className="h-4 w-4 flex-none" />
+                {quest.proof_link}
+              </a>
+            )}
+
+            {quest.proof_image_url && (
+              <button
+                type="button"
+                onClick={() => apiClient.viewQuestProof(quest.id, quest.proof_image_name || 'quest-proof')}
+                className="flex items-center gap-2 text-sm text-[#1E90FF] hover:underline"
+              >
+                <ImageIcon className="h-4 w-4" />
+                {quest.proof_image_name || 'Ảnh minh chứng'}
+              </button>
+            )}
+
+            {canSubmit ? (
+              <div className="grid gap-4 border-t border-gray-100 pt-5 md:grid-cols-[1fr_1fr]">
+                <div>
+                  <label className="mb-1 block text-sm font-medium text-gray-800">{answerLabel}</label>
+                  <textarea
+                    value={form.proofText}
+                    onChange={(event) => updateQuestForm(quest.id, { proofText: event.target.value })}
+                    rows={answerMode === 'coding' ? 12 : 6}
+                    spellCheck={answerMode !== 'coding'}
+                    placeholder={answerPlaceholder}
+                    className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm ${answerMode === 'coding' ? 'font-mono' : ''}`}
+                  />
+                  <p className="mt-1 text-xs leading-5 text-gray-500">{answerHint}</p>
+                </div>
+                <div className="space-y-2">
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-gray-800">Link minh chứng</label>
+                    <input type="url" value={form.proofLink} onChange={(event) => updateQuestForm(quest.id, { proofLink: event.target.value })} placeholder="https://..." className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm" />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-sm font-medium text-gray-800">Ảnh minh chứng{quest.requires_image_proof ? ' *' : ''}</label>
+                    <input type="file" accept="image/*" onChange={(event) => updateQuestForm(quest.id, { proofImage: event.target.files?.[0] || null })} className="block w-full text-xs text-gray-600 file:mr-3 file:px-3 file:py-1.5 file:rounded-md file:border-0 file:bg-slate-100 file:text-slate-700" />
+                  </div>
+                  <button onClick={() => handleSubmitQuestProof(quest)} disabled={isSubmitting} className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-[#32CD32] px-4 py-2.5 text-sm font-medium text-white shadow-sm transition-colors hover:bg-[#22c55e] disabled:cursor-not-allowed disabled:opacity-60">
+                    <Sparkles className="h-4 w-4" />
+                    {isSubmitting ? 'AI đang chấm...' : quest.status === 'rejected' ? 'Nộp lại minh chứng' : 'Nộp minh chứng'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="text-sm text-gray-500">{quest.status === 'completed' ? 'Quest đã hoàn thành.' : quest.status === 'expired' ? 'Quest đã hết hạn.' : 'Minh chứng đang được xử lý.'}</div>
+            )}
+          </>
+        )}
       </div>
     );
   };
