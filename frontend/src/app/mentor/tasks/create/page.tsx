@@ -60,6 +60,16 @@ export default function CreateTaskPage() {
     void loadUsers();
   }, [loadUsers]);
 
+  useEffect(() => {
+    const assigneeId = new URLSearchParams(window.location.search).get('assignee');
+    if (!assigneeId) return;
+    setFormData((current) => ({
+      ...current,
+      scope: 'private',
+      assignee_ids: [assigneeId],
+    }));
+  }, []);
+
   const isAdmin = Boolean(user?.roles?.includes('admin'));
   const isLimitQuest = formData.creation_kind === 'limit_quest';
   const isAvailableQuest = formData.creation_kind === 'available_quest';
@@ -89,7 +99,7 @@ export default function CreateTaskPage() {
                 ? 'private'
                 : prev.scope,
         difficulty: nextDifficulty as TaskDifficulty,
-        assignee_ids: creationKind === 'limit_quest' ? [] : prev.assignee_ids,
+        assignee_ids: prev.assignee_ids,
         requires_manager_review: creationKind === 'limit_quest' ? false : prev.requires_manager_review,
       };
     });
@@ -178,8 +188,11 @@ export default function CreateTaskPage() {
     <div className="min-h-screen bg-slate-50 py-8">
       <div className="max-w-3xl mx-auto px-4">
         <div className="mb-6 flex items-center justify-between">
-            <h1 className="text-2xl font-bold text-slate-900">Tạo nhiệm vụ mới</h1>
-            <Link href="/mentor" className="text-gray-600 hover:text-blue-600 transition-colors">
+            <div>
+              <h1 className="text-2xl font-bold text-slate-900">Tạo nhiệm vụ & Quest</h1>
+              <p className="mt-1 text-sm text-slate-500">Một nơi để tạo Core Task, Bounty, Quest có thể làm và Limit Quest.</p>
+            </div>
+            <Link href="/dashboard" className="text-gray-600 hover:text-blue-600 transition-colors">
                 Hủy
             </Link>
         </div>
@@ -205,7 +218,7 @@ export default function CreateTaskPage() {
 
                 <div className="space-y-4">
                     <div>
-                        <label className="block text-sm font-semibold text-gray-700 mb-1">Loại Task</label>
+                        <label className="block text-sm font-semibold text-gray-700 mb-1">Loại nhiệm vụ</label>
                         <select
                             className="w-full border border-gray-200 rounded-xl px-4 py-3 focus:ring-2 focus:ring-violet-500 focus:border-violet-500 bg-gray-50/50 hover:bg-white transition-all"
                             value={formData.creation_kind}

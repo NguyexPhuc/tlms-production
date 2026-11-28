@@ -60,16 +60,6 @@ export default function AdminUsersPage() {
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [selectAllUsers, setSelectAllUsers] = useState(false);
-  const [creatingLimitQuest, setCreatingLimitQuest] = useState(false);
-  const [limitQuestMessage, setLimitQuestMessage] = useState('');
-  const [limitQuestError, setLimitQuestError] = useState('');
-  const [limitQuestForm, setLimitQuestForm] = useState({
-    targetUserId: '',
-    title: 'Coaching 1:1 với giáo viên',
-    description: 'Tham gia buổi coaching 1:1 hoặc họp offline và nộp ảnh minh chứng.',
-    xpReward: '100',
-    expiresAt: '',
-  });
 
   const fetchUsers = useCallback(async () => {
     try {
@@ -315,39 +305,6 @@ export default function AdminUsersPage() {
     setSelectAllUsers(!selectAllUsers);
   };
 
-  const eligibleLimitQuestUsers = users.filter((u) =>
-    u.roles?.some((role) => role === 'candidate' || role === 'member')
-  );
-
-  const handleCreateLimitQuest = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const targetUserId = limitQuestForm.targetUserId || eligibleLimitQuestUsers[0]?.id;
-    if (!targetUserId) {
-      setLimitQuestError('Chọn user candidate/member để tạo Limit Quest');
-      return;
-    }
-
-    try {
-      setCreatingLimitQuest(true);
-      setLimitQuestMessage('');
-      setLimitQuestError('');
-      const result = await apiClient.createLimitQuest({
-        target_user_ids: [targetUserId],
-        title: limitQuestForm.title.trim(),
-        description: limitQuestForm.description.trim(),
-        difficulty: 'medium',
-        xp_reward: Number(limitQuestForm.xpReward) || 100,
-        expires_at: limitQuestForm.expiresAt ? new Date(limitQuestForm.expiresAt).toISOString() : undefined,
-        auto_pass_score: 70,
-      });
-      setLimitQuestMessage(`Đã tạo ${result.created_count} Limit Quest`);
-    } catch (err: any) {
-      setLimitQuestError(err.response?.data?.detail || 'Không thể tạo Limit Quest');
-    } finally {
-      setCreatingLimitQuest(false);
-    }
-  };
-
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
@@ -384,6 +341,12 @@ export default function AdminUsersPage() {
               <p className="text-sm text-gray-500 mt-0.5">Phân quyền và quản lý trạng thái</p>
             </div>
             <div className="flex items-center gap-2">
+              <button
+                onClick={() => router.push('/mentor/tasks/create')}
+                className="px-3 py-2 text-sm bg-[#1E90FF] text-white rounded-lg hover:bg-[#1a7de0] transition-colors"
+              >
+                Tạo nhiệm vụ & Quest
+              </button>
               <button
                 onClick={() => setShowSyncModal(true)}
                 className="px-3 py-2 text-sm bg-[#dc2626] text-white rounded-lg hover:bg-[#c21a1a] transition-colors"
@@ -431,85 +394,6 @@ export default function AdminUsersPage() {
             ))}
           </div>
         )}
-
-        {/* Limit Quest */}
-        <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
-          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="text-base font-semibold text-gray-900">Tạo Limit Quest</h2>
-              <p className="text-sm text-gray-500 mt-1">Dành cho coaching 1:1 hoặc buổi họp offline có ảnh minh chứng.</p>
-            </div>
-            <form onSubmit={handleCreateLimitQuest} className="grid gap-3 lg:grid-cols-[220px_220px_110px_190px_auto] lg:items-end flex-1">
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Người nhận</label>
-                <select
-                  value={limitQuestForm.targetUserId}
-                  onChange={(event) => setLimitQuestForm((current) => ({ ...current, targetUserId: event.target.value }))}
-                  className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm"
-                >
-                  <option value="">Chọn user</option>
-                  {eligibleLimitQuestUsers.map((u) => (
-                    <option key={u.id} value={u.id}>{u.full_name || u.email}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Tiêu đề</label>
-                <input
-                  value={limitQuestForm.title}
-                  onChange={(event) => setLimitQuestForm((current) => ({ ...current, title: event.target.value }))}
-                  className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">XP</label>
-                <input
-                  type="number"
-                  min="0"
-                  max="500"
-                  value={limitQuestForm.xpReward}
-                  onChange={(event) => setLimitQuestForm((current) => ({ ...current, xpReward: event.target.value }))}
-                  className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Hạn nộp</label>
-                <input
-                  type="datetime-local"
-                  value={limitQuestForm.expiresAt}
-                  onChange={(event) => setLimitQuestForm((current) => ({ ...current, expiresAt: event.target.value }))}
-                  className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm"
-                />
-              </div>
-              <button
-                type="submit"
-                disabled={creatingLimitQuest}
-                className="px-4 py-2.5 bg-[#1E90FF] text-white rounded-lg hover:bg-[#1a7de0] disabled:opacity-50 disabled:cursor-not-allowed text-sm font-medium transition-colors"
-              >
-                {creatingLimitQuest ? 'Đang tạo...' : 'Tạo quest'}
-              </button>
-              <div className="lg:col-span-5">
-                <label className="block text-xs font-medium text-gray-600 mb-1">Mô tả</label>
-                <textarea
-                  rows={2}
-                  value={limitQuestForm.description}
-                  onChange={(event) => setLimitQuestForm((current) => ({ ...current, description: event.target.value }))}
-                  className="w-full px-3 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF] text-sm"
-                />
-              </div>
-            </form>
-          </div>
-          {limitQuestMessage && (
-            <div className="mt-3 bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-2 rounded-lg text-sm">
-              {limitQuestMessage}
-            </div>
-          )}
-          {limitQuestError && (
-            <div className="mt-3 bg-red-50 border border-red-200 text-red-700 px-4 py-2 rounded-lg text-sm">
-              {limitQuestError}
-            </div>
-          )}
-        </div>
 
         {/* Filters */}
         <div className="bg-white rounded-xl border border-gray-200 p-4 shadow-sm">
@@ -721,12 +605,20 @@ export default function AdminUsersPage() {
                         {new Date(u.created_at).toLocaleDateString('vi-VN')}
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => handleEditUser(u)}
-                          className="text-sm text-[#1E90FF] hover:text-[#1a7de0] font-medium"
-                        >
-                          {u.id === user?.id ? 'Sửa (Bạn)' : 'Sửa'}
-                        </button>
+                        <div className="flex items-center justify-end gap-3">
+                          <button
+                            onClick={() => router.push(`/admin/users/${u.id}`)}
+                            className="text-sm font-medium text-emerald-700 hover:text-emerald-800"
+                          >
+                            Xem năng lực
+                          </button>
+                          <button
+                            onClick={() => handleEditUser(u)}
+                            className="text-sm text-[#1E90FF] hover:text-[#1a7de0] font-medium"
+                          >
+                            {u.id === user?.id ? 'Sửa (Bạn)' : 'Sửa'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))

@@ -207,8 +207,8 @@ export default function DashboardPage() {
       show: true,
     },
     {
-      title: 'Tạo nhiệm vụ',
-      description: 'Giao task mới',
+      title: 'Tạo nhiệm vụ & Quest',
+      description: 'Core, Bounty, Quest và Limit Quest',
       href: '/mentor/tasks/create',
       show: canUseMentor,
     },

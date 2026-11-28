@@ -9,7 +9,7 @@ Handles:
 import logging
 from typing import List, Optional, Tuple, Dict
 from datetime import date, datetime, timedelta
-from sqlalchemy import select, func, and_, or_
+from sqlalchemy import select, func, and_, or_, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from uuid import UUID
@@ -18,6 +18,7 @@ from app.models.user import User
 from app.models.task import Task, UserTask, TaskStatus, TaskType
 from app.models.schedule import Schedule, Attendance, ClassSchedule, Shift, AttendanceStatus, RegistrationType
 from app.models.profile import ProfileEvidence, EvidenceStatus
+from app.models.development import MemberRoadmap, MemberSkillProfile, QuestionAttemptHistory
 from app.schemas.profile import (
     ProfileEvidenceCreate,
     ProfileEvidenceUpdate,
@@ -29,6 +30,10 @@ from app.schemas.profile import (
     AchievementSummary,
     ProfileResponse,
     UserBasicInfo,
+    SkillCompetency,
+    QuestionAttemptSummary,
+    CompetencyOverview,
+    RoadmapProgressSummary,
     AutoScheduleRequest,
     AutoScheduleResult,
     ScheduleConflict
@@ -427,6 +432,122 @@ class ProfileService:
     # ============================================
     # Complete Profile
     # ============================================
+
+    @staticmethod
+    def _proficiency_label(average_mastery: float, total_attempts: int) -> str:
+        if total_attempts <= 0:
+            return "Chưa đánh giá"
+        if average_mastery >= 80:
+            return "Nâng cao"
+        if average_mastery >= 65:
+            return "Khá"
+        if average_mastery >= 45:
+            return "Cơ bản"
+        return "Cần củng cố"
+
+    async def get_competency_overview(
+        self,
+        db: AsyncSession,
+        user: User,
+    ) -> CompetencyOverview:
+        """Aggregate existing adaptive skill profiles and immutable attempts."""
+        profiles = list((await db.execute(
+            select(MemberSkillProfile)
+            .where(MemberSkillProfile.user_id == user.id)
+            .order_by(MemberSkillProfile.mastery_score.desc(), MemberSkillProfile.skill_key)
+        )).scalars().all())
+
+        skills = []
+        for profile in profiles:
+            attempts_count = int(profile.attempts_count or 0)
+            correct_count = int(profile.correct_count or 0)
+            skills.append(SkillCompetency(
+                skill_key=profile.skill_key,
+                mastery_score=round(float(profile.mastery_score or 0), 1),
+                confidence=round(float(profile.confidence or 0), 2),
+                current_difficulty=round(float(profile.current_difficulty or 1), 1),
+                attempts_count=attempts_count,
+                correct_count=correct_count,
+                accuracy_percentage=round((correct_count / attempts_count * 100), 1) if attempts_count else 0.0,
+                last_score=round(float(profile.last_score), 1) if profile.last_score is not None else None,
+                weak_topics=list(profile.weak_topics or []),
+                strong_topics=list(profile.strong_topics or []),
+                last_evaluated_at=profile.last_evaluated_at,
+            ))
+
+        attempts = list((await db.execute(
+            select(QuestionAttemptHistory)
+            .where(QuestionAttemptHistory.user_id == user.id)
+            .order_by(QuestionAttemptHistory.created_at.desc())
+            .limit(10)
+        )).scalars().all())
+        recent_attempts = [QuestionAttemptSummary(
+            id=attempt.id,
+            question_title=attempt.question_title_snapshot,
+            skill_key=attempt.skill_key,
+            topic=attempt.topic,
+            difficulty=attempt.question_difficulty,
+            score=attempt.final_score if attempt.final_score is not None else attempt.score,
+            is_correct=attempt.is_correct,
+            response_time_seconds=attempt.response_time_seconds,
+            attempt_number=attempt.attempt_number,
+            created_at=attempt.created_at,
+        ) for attempt in attempts]
+
+        aggregate_row = (await db.execute(
+            select(
+                func.count(QuestionAttemptHistory.id),
+                func.avg(func.coalesce(QuestionAttemptHistory.final_score, QuestionAttemptHistory.score)),
+                func.sum(case((QuestionAttemptHistory.is_correct.is_(True), 1), else_=0)),
+            ).where(QuestionAttemptHistory.user_id == user.id)
+        )).one()
+        history_attempts = int(aggregate_row[0] or 0)
+        total_attempts = history_attempts or sum(skill.attempts_count for skill in skills)
+        total_correct = int(aggregate_row[2] or 0) if history_attempts else sum(skill.correct_count for skill in skills)
+        average_mastery = (
+            sum(skill.mastery_score for skill in skills) / len(skills)
+            if skills else 0.0
+        )
+        average_score = float(aggregate_row[1] or 0)
+
+        return CompetencyOverview(
+            proficiency_level=self._proficiency_label(average_mastery, total_attempts),
+            average_mastery=round(average_mastery, 1),
+            average_score=round(average_score, 1),
+            overall_accuracy=round((total_correct / total_attempts * 100), 1) if total_attempts else 0.0,
+            total_attempts=total_attempts,
+            evaluated_skills=len(skills),
+            skills=skills,
+            recent_question_attempts=recent_attempts,
+        )
+
+    async def get_roadmap_summary(
+        self,
+        db: AsyncSession,
+        user: User,
+    ) -> Optional[RoadmapProgressSummary]:
+        roadmap = (await db.execute(
+            select(MemberRoadmap)
+            .options(selectinload(MemberRoadmap.weeks))
+            .where(MemberRoadmap.user_id == user.id)
+        )).scalar_one_or_none()
+        if roadmap is None:
+            return None
+
+        current_week = next(
+            (week for week in roadmap.weeks if week.week_number == roadmap.current_week),
+            None,
+        )
+        return RoadmapProgressSummary(
+            current_week=roadmap.current_week,
+            total_weeks=roadmap.total_weeks,
+            current_day=roadmap.current_day,
+            total_days=roadmap.total_days,
+            progress_percentage=round(float(roadmap.progress_percentage or 0), 1),
+            current_stage=roadmap.current_stage,
+            current_week_title=current_week.title if current_week else None,
+            current_skill_targets=list(current_week.skill_targets or []) if current_week else [],
+        )
     
     async def get_complete_profile(
         self,
@@ -436,6 +557,8 @@ class ProfileService:
         """Get complete user profile with all stats and evidence"""
         # Get stats
         stats = await self.get_profile_stats(db, user)
+        competency = await self.get_competency_overview(db, user)
+        roadmap = await self.get_roadmap_summary(db, user)
         
         # Get evidence
         evidence_list = await self.get_user_evidence(db, user, include_pending=True)
@@ -507,7 +630,9 @@ class ProfileService:
             stats=stats,
             evidence=evidence_out,
             recent_tasks=recent_tasks_data,
-            upcoming_schedules=upcoming_data
+            upcoming_schedules=upcoming_data,
+            competency=competency,
+            roadmap=roadmap,
         )
     
     # ============================================
