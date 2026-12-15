@@ -29,16 +29,20 @@ Anh nam trong `Screenshots/`, gom hai anh login truc tiep tu production moi:
 - Vercel deployment `dpl_CUMNE1qWJMuxsEiKEPMnjL5xV1ee`: `READY`.
 - `https://tlms-production.vercel.app/login`: HTTP 200.
 - Backend `https://tlms-api.onrender.com/health`: HTTP 200.
+- Backend deploy `dep-dcgm4pl9fdbs73c1pc9g`: `live`, commit `3e10d14`.
+- OpenAPI: 137 routes va co du hai endpoint Cup preview.
 - Security headers: HSTS, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, Referrer Policy va Permissions Policy co mat.
 - Email khong ton tai: HTTP 404, thong bao yeu cau dang ky.
 - Email ton tai + sai mat khau: HTTP 401, `invalid_credentials`.
+- Cup preview khong auth: HTTP 401.
+- Backend health va docs: moi endpoint 20/20 HTTP 200; khong co HTTP 5xx trong log smoke.
 - Lighthouse desktop: 98/100 Performance, 100/100 Accessibility, Best Practices va SEO.
 
 ## Phan chua xac minh production
 
-- Backend moi khong duoc deploy: OpenAPI van 126 routes va khong co endpoint Cup preview.
-- Cup preview production: BLOCKED.
+- Authenticated Cup preview production: can mot lan thao tac bang `member@gmail.com`; isolated API va Playwright da PASS.
 - LHU live qua VPN/noi bo: BLOCKED.
 - Custom domain `quangphuc.id.vn` va `api.quangphuc.id.vn`: BLOCKED boi DNS.
+- S4H Auth ngoai he thong: HTTP 520 trong request sai mat khau; TLMS fallback/error mapping van tra 401.
 
 Khong danh dau cac muc tren la PASS.

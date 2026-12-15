@@ -65,4 +65,15 @@ Mot client timeout tai Vercel khong xuat hien trong Lighthouse hay functional sm
 - Cup: bo truy van catalog/count lap va tai su dung event da chuan bi.
 - Khong them index vi EXPLAIN da dung `ix_weekly_cup_attempts_event_id`, execution 0.280 ms.
 
-Backend production-after chua co vi service Render khong deploy commit moi.
+## Backend production after
+
+Deployment: `dep-dcgm4pl9fdbs73c1pc9g`.
+
+| URL | Ket qua | Median | P95 | Max |
+| --- | --- | ---: | ---: | ---: |
+| Render `/health` | 20 x 200 | 443 ms | 2,317 ms | 3,312 ms |
+| Render `/docs` | 20 x 200 | 320 ms | 2,001 ms | 3,251 ms |
+| Vercel `/login` | 20 x 200 | 182 ms | 782 ms | 1,199 ms |
+| Vercel `/cups` | 20 x 200 | 182 ms | 1,791 ms | 3,297 ms |
+
+Sau deploy, `/health` khong con timeout 25 giay trong mau 20 request va frontend median duoi 200 ms. P95 cua Render van dao dong do free-tier/Neon va khong duoc dien giai la SLA.

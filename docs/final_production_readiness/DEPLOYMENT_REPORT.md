@@ -21,14 +21,16 @@
 ## Render
 
 - Public service: `srv-dbgv22bbc2fs73bmgjj0` / `https://tlms-api.onrender.com`.
-- Health hien tai: HTTP 200.
-- OpenAPI hien tai: 126 routes, chua co `/api/v1/cups/weekly/preview/start` va `/api/v1/cups/weekly/preview/submit`.
-- Tai khoan CLI: `nguyenphuc123bh1@gmail.com`.
-- Workspace truy cap duoc: `tea-dcggid6c6qcc73es3f4g`, khong co service.
-- Workspace so huu service cu: `tea-dbgufl9srm7s73eqdqe0`, tai khoan hien tai bi 403/404.
-- Sau khi `main` va CI success, OpenAPI duoc theo doi 30 lan trong 10 phut va van la ban cu. Auto-deploy khong xay ra.
+- Workspace: `tea-dbgufl9srm7s73eqdqe0`.
+- Previous live deploy: `dep-dc5egau1egvs73bldq8g`, commit `ed199be`.
+- New live deploy: `dep-dcgm4pl9fdbs73c1pc9g`, commit `3e10d14`.
+- Trigger: manual API deploy after GitHub CI success.
+- Build/start: Docker build PASS, database readiness PASS, Alembic transactional PASS, application startup PASS.
+- Health hien tai: HTTP 200, database `available`.
+- OpenAPI hien tai: 137 routes; co `/api/v1/cups/weekly/preview/start` va `/api/v1/cups/weekly/preview/submit`.
+- Error-level log sau startup khong co application exception. S4H Auth ngoai he thong tra HTTP 520 trong mot request sai mat khau, TLMS tra 401 va khong phat sinh HTTP 5xx.
 
-Backend production deployment duoc danh dau `BLOCKED`, khong phai `PASS`. Frontend moi tuong thich nguoc voi backend cu, nen rollout frontend duoc giu lai.
+Bay bien moi duoc cap nhat rieng le qua Render API: bon bien Cup preview va ba bien database pool. Danh sach environment cu khong bi thay the; gia tri secret khong duoc ghi vao repo hay bao cao.
 
 ## Custom domain
 
@@ -38,9 +40,6 @@ Backend production deployment duoc danh dau `BLOCKED`, khong phai `PASS`. Fronte
 
 ## Buoc con lai
 
-1. Dang nhap Render bang tai khoan so huu `srv-dbgv22bbc2fs73bmgjj0`, hoac moi `nguyenphuc123bh1@gmail.com` vao workspace cu.
-2. Xac minh deploy dang live va bien production hien tai.
-3. Cap nhat cac bien `WEEKLY_CUP_PREVIEW_*` theo Blueprint, khong thay secret bang gia tri hardcode.
-4. Deploy commit `3e10d14`, theo doi build/start logs va `/health` den trang thai `live`.
-5. Xac minh OpenAPI, Cup preview isolation, auth va RBAC.
-6. Cap nhat DNS custom domain neu muon dung `quangphuc.id.vn`.
+1. Dang nhap `member@gmail.com` va chay mot Cup preview de xac nhan UI allowlist tren production; isolated API va Playwright da PASS.
+2. Cap nhat DNS custom domain neu muon dung `quangphuc.id.vn`.
+3. Kiem tra LHU live khi co VPN/noi bo.

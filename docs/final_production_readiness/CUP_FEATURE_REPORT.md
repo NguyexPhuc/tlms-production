@@ -27,6 +27,8 @@
 ## Production status
 
 - Official Cup hien co van truy cap tai `https://tlms-production.vercel.app/cups`.
-- Frontend moi da live va tuong thich voi backend cu.
-- Backend production chua co hai endpoint preview, vi Render service nam trong workspace khong truy cap duoc.
-- Preview production hien `BLOCKED`; khong duoc mo bang cach bo allowlist, hardcode secret hay dung database production ngoai quy trinh deploy.
+- Frontend va backend moi da live.
+- Backend OpenAPI co hai endpoint preview; request khong auth bi chan HTTP 401.
+- Preview duoc bat rieng cho `member@gmail.com`, thoi han 60 phut.
+- Secret 48 byte duoc sinh ngau nhien va luu trong Render; khong hardcode hay commit.
+- Isolated test va Playwright chung minh preview khong ghi official attempt/award. Mot authenticated production click-through van can thuc hien bang tai khoan allowlist.
