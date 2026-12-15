@@ -34,6 +34,7 @@ export interface ClassSchedule {
   end_datetime: string;
   is_cancelled: boolean;
   description?: string;
+  updated_at: string;
 }
 
 
@@ -91,6 +92,21 @@ export interface WeekScheduleResponse {
   class_schedules: ClassSchedule[];
   attendances: Attendance[];
   stats: AttendanceStats | null;
+  data_source: 'cache' | 'none';
+  last_synced_at?: string | null;
+}
+
+export type ScheduleSyncStatus = 'success' | 'cached' | 'empty' | 'partial';
+
+export interface ScheduleSyncResponse {
+  status: ScheduleSyncStatus;
+  source: 'lhu' | 'cache';
+  message: string;
+  week_start: string;
+  synced_at?: string | null;
+  class_count: number;
+  schedule_count: number;
+  schedules: Schedule[];
 }
 
 export interface ForceSyncFailedUser {

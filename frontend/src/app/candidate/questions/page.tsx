@@ -3,10 +3,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import {
+  ArrowLeft,
+  ArrowRight,
+  BookOpenCheck,
+  CheckCircle2,
+  ChevronRight,
+  CircleHelp,
+  Clock3,
+  ListChecks,
+  LoaderCircle,
+  RotateCcw,
+  Sparkles,
+  Target,
+  XCircle,
+} from 'lucide-react';
 import { apiClient } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { MemberLevel } from '@/types';
-import { Question, QuestionAnswer } from '@/types/question';
+import { BaselineProgress, Question, QuestionAnswer } from '@/types/question';
 import { TaskCreatorType, TaskDifficulty } from '@/types/task';
 
 const levelLabels: Record<MemberLevel, string> = {
@@ -15,12 +30,42 @@ const levelLabels: Record<MemberLevel, string> = {
   official: 'Thành viên chính thức',
 };
 
+const difficultyLabels: Record<string, string> = {
+  easy: 'Cơ bản',
+  medium: 'Trung bình',
+  hard: 'Nâng cao',
+  advanced: 'Chuyên sâu',
+  expert: 'Thử thách',
+};
+
+const skillLabels: Record<string, string> = {
+  database: 'Cơ sở dữ liệu',
+  backend: 'Phát triển Backend',
+  frontend: 'Phát triển giao diện',
+  problem_solving: 'Giải quyết vấn đề',
+  api: 'Thiết kế API',
+  debugging: 'Gỡ lỗi',
+};
+
+function skillLabel(value?: string | null) {
+  if (!value) return 'Tư duy công nghệ';
+  return skillLabels[value] || value.replaceAll('_', ' ');
+}
+
 export default function QuestionsPage() {
   const router = useRouter();
   const { user, isLoading, refreshUser } = useAuth();
   const [questions, setQuestions] = useState<Question[]>([]);
   const [answers, setAnswers] = useState<QuestionAnswer[]>([]);
   const [pendingAnswers, setPendingAnswers] = useState<QuestionAnswer[]>([]);
+  const [baselineProgress, setBaselineProgress] = useState<BaselineProgress>({
+    assigned_total: 0,
+    submitted: 0,
+    correct: 0,
+    remaining: 0,
+    visible_now: 0,
+    completion_percent: 0,
+  });
   const [selectedQuestion, setSelectedQuestion] = useState<Question | null>(null);
   const [answerText, setAnswerText] = useState('');
   const [loading, setLoading] = useState(true);
@@ -54,6 +99,7 @@ export default function QuestionsPage() {
         apiClient.listQuestionAnswers(false),
       ]);
       setQuestions(questionData.questions);
+      setBaselineProgress(questionData.baseline_progress);
       setAnswers(answerData);
 
       if (canManage) {
@@ -75,6 +121,19 @@ export default function QuestionsPage() {
     if (user) void loadData();
   }, [isLoading, user, router, loadData]);
 
+  useEffect(() => {
+    if (!selectedQuestion || selectedQuestion.question_type !== 'multiple_choice') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const key = event.key.toUpperCase();
+      if (!submitting && ['A', 'B', 'C', 'D'].includes(key) && selectedQuestion.options?.[key]) {
+        setAnswerText(key);
+        setSubmissionError('');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedQuestion, submitting]);
+
   const submitAnswer = async () => {
     if (!selectedQuestion || !answerText.trim()) return;
     try {
@@ -85,6 +144,7 @@ export default function QuestionsPage() {
       setSelectedQuestion(null);
       setAnswerText('');
       void refreshUser();
+      window.dispatchEvent(new CustomEvent('tlms:assessment-updated'));
       await loadData();
     } catch (error: any) {
       setSubmissionError(error.response?.data?.detail || 'Không thể nộp câu trả lời. Vui lòng thử lại.');
@@ -149,9 +209,10 @@ export default function QuestionsPage() {
   }
 
   const answerByQuestionId = new Map(answers.map((answer) => [answer.question_id, answer]));
-  const baselineQuestions = questions.filter((question) => question.is_baseline);
-  const unansweredBaselineCount = baselineQuestions.filter((question) => !answerByQuestionId.has(question.id)).length;
-  const completedBaselineCount = baselineQuestions.length - unansweredBaselineCount;
+  const baselineInProgress = baselineProgress.assigned_total > 0 && baselineProgress.remaining > 0;
+  const assessedSkills = Array.from(
+    new Set(questions.map((question) => question.skill_key).filter(Boolean))
+  ) as string[];
   const scoreBreakdownLabels: Record<string, string> = {
     correctness: 'Độ đúng',
     understanding: 'Hiểu bài',
@@ -163,8 +224,19 @@ export default function QuestionsPage() {
     if (answer.ai_score === null || answer.ai_score === undefined) return null;
 
     const breakdown = answer.ai_breakdown ?? {};
+    const isObjective = breakdown.grading_mode === 'objective' || answer.question?.question_type === 'multiple_choice';
+    const isCorrect = isObjective ? answer.ai_score === 100 : answer.ai_score >= 70;
+    const selectedOption = typeof breakdown.selected_option === 'string'
+      ? breakdown.selected_option
+      : answer.answer.trim().charAt(0).toUpperCase();
+    const feedbackCorrectOption = answer.ai_feedback?.match(/(?:Correct option|Đáp án đúng):\s*([A-D])/i)?.[1]?.toUpperCase();
+    const correctOption = typeof breakdown.correct_option === 'string'
+      ? breakdown.correct_option
+      : feedbackCorrectOption;
+    const selectedText = answer.question?.options?.[selectedOption] || answer.answer;
+    const correctText = correctOption ? answer.question?.options?.[correctOption] : undefined;
     const numericBreakdown = Object.entries(breakdown).filter(
-      (entry): entry is [string, number] => typeof entry[1] === 'number'
+      (entry): entry is [string, number] => !isObjective && typeof entry[1] === 'number'
     );
     const strengths = Array.isArray(breakdown.strengths)
       ? breakdown.strengths.filter((item): item is string => typeof item === 'string')
@@ -172,32 +244,42 @@ export default function QuestionsPage() {
     const missing = Array.isArray(breakdown.missing)
       ? breakdown.missing.filter((item): item is string => typeof item === 'string')
       : [];
-    const scoreColor = answer.ai_score >= 80 ? 'text-[#32CD32]' : answer.ai_score >= 60 ? 'text-[#FFA500]' : 'text-red-600';
+    const scoreColor = isCorrect ? 'text-emerald-700' : 'text-amber-700';
     const cardClass = elevated
-      ? 'rounded-xl border border-[#1E90FF]/20 bg-blue-50/60 p-4 shadow-sm'
-      : 'mt-3 rounded-lg border border-violet-100 bg-violet-50 p-3 text-sm';
+      ? 'rounded-lg border border-slate-200 bg-white p-5 shadow-sm'
+      : 'mt-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm';
 
     return (
       <div className={cardClass}>
-        <div className="flex flex-wrap items-center gap-3">
-          <div>
-            <p className="text-xs font-medium uppercase tracking-wide text-gray-500">AI score</p>
-            <p className={`text-2xl font-semibold ${scoreColor}`}>{answer.ai_score.toFixed(1)}/100</p>
+        <div className="flex items-start gap-3">
+          {isCorrect ? <CheckCircle2 className="mt-0.5 shrink-0 text-emerald-600" size={26} /> : <XCircle className="mt-0.5 shrink-0 text-amber-600" size={26} />}
+          <div className="min-w-0 flex-1">
+            <h3 className={`text-lg font-bold ${scoreColor}`}>
+              {isCorrect ? 'Trả lời chính xác' : 'Chưa chính xác, cùng xem lại nhé'}
+            </h3>
+            <p className="mt-1 text-sm text-slate-600">
+              {isObjective ? 'Chấm tự động theo đáp án của ngân hàng câu hỏi.' : 'Kết quả đã được đánh giá theo nội dung câu trả lời.'}
+            </p>
           </div>
-          <div className="rounded-lg bg-white/80 px-3 py-2">
-            <p className="text-xs font-medium uppercase tracking-wide text-gray-500">XP nhận</p>
-            <p className="text-lg font-semibold text-[#9333ea]">+{answer.points_awarded}</p>
-          </div>
-          {answer.ai_confidence !== null && answer.ai_confidence !== undefined && (
-            <div className="rounded-lg bg-white/80 px-3 py-2">
-              <p className="text-xs font-medium uppercase tracking-wide text-gray-500">Tin cậy</p>
-              <p className="text-lg font-semibold text-gray-900">{(answer.ai_confidence * 100).toFixed(0)}%</p>
-            </div>
-          )}
-          <span className="rounded bg-white px-2 py-1 text-xs font-medium text-violet-700">{answer.status}</span>
         </div>
 
-        {answer.ai_feedback && <p className="mt-3 text-sm text-gray-700">{answer.ai_feedback}</p>}
+        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <ResultMetric label="Điểm" value={`${answer.ai_score.toFixed(0)}/100`} />
+          <ResultMetric label="XP thực nhận" value={`+${answer.points_awarded}`} />
+          <ResultMetric label="Kỹ năng" value={skillLabel(answer.question?.skill_key)} />
+        </div>
+
+        {isObjective && (
+          <div className="mt-4 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm">
+            <p><span className="font-semibold text-slate-700">Bạn đã chọn:</span> {selectedOption}. {selectedText}</p>
+            {correctOption && <p><span className="font-semibold text-slate-700">Đáp án đúng:</span> {correctOption}. {correctText || 'Nội dung đáp án không có sẵn.'}</p>}
+            {answer.ai_feedback && (
+              <p className="border-t border-slate-200 pt-2 text-slate-600">{answer.ai_feedback.replace(/^(Correct answer\.|Correct option:\s*[A-D]\.|Đáp án chính xác\.|Đáp án đúng:\s*[A-D]\.)\s*/i, '') || 'Ngân hàng câu hỏi chưa có phần giải thích chi tiết.'}</p>
+            )}
+          </div>
+        )}
+
+        {!isObjective && answer.ai_feedback && <p className="mt-4 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{answer.ai_feedback}</p>}
 
         {numericBreakdown.length > 0 && (
           <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -234,31 +316,73 @@ export default function QuestionsPage() {
             )}
           </div>
         )}
+
+        {!isObjective && answer.ai_confidence !== null && answer.ai_confidence !== undefined && (
+          <details className="mt-4 text-xs text-slate-500">
+            <summary className="cursor-pointer font-medium">Chi tiết đánh giá</summary>
+            <p className="mt-2">Độ tin cậy kỹ thuật của bộ chấm: {(answer.ai_confidence * 100).toFixed(0)}%. Đây không phải phần trăm năng lực của người học.</p>
+          </details>
+        )}
       </div>
     );
   };
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <header className="bg-white border-b border-gray-200 sticky top-0 z-10 shadow-sm">
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
         <div className="max-w-6xl mx-auto px-4 py-4">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h1 className="text-xl font-semibold text-gray-900">Questions</h1>
-              <p className="text-sm text-gray-500 mt-0.5">
-                {user?.member_level ? levelLabels[user.member_level] : 'Thành viên'}
-              </p>
+              <p className="text-xs font-semibold uppercase text-indigo-600">Trung tâm đánh giá TLMS</p>
+              <h1 className="text-xl font-bold text-slate-900">Đánh giá năng lực công nghệ</h1>
             </div>
-            <Link href="/dashboard" className="px-3 py-2 text-sm text-gray-600 hover:text-[#1E90FF] hover:bg-blue-50 rounded-lg">
-              Quay lại
+            <Link href="/member/development" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 text-sm font-semibold text-slate-600 hover:bg-indigo-50 hover:text-indigo-700">
+              <ArrowLeft size={18} /> Quay lại tiến độ
             </Link>
           </div>
         </div>
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6 space-y-6">
+        <section className="overflow-hidden rounded-lg bg-indigo-600 p-6 text-white shadow-sm">
+          <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-medium text-indigo-100"><Target size={17} /> {user?.member_level ? levelLabels[user.member_level] : 'Thành viên'}</div>
+              <h2 className="mt-2 text-2xl font-bold">{baselineInProgress ? 'Bài đánh giá đầu vào' : 'Bộ câu hỏi theo năng lực'}</h2>
+              <p className="mt-2 max-w-2xl text-sm text-indigo-100">
+                {baselineInProgress
+                  ? 'Hoàn thành bộ câu hỏi nền tảng để hệ thống có thêm dữ liệu cá nhân hóa lộ trình.'
+                  : 'Các câu hỏi được chọn theo kỹ năng và mức độ hiện tại của bạn.'}
+              </p>
+            </div>
+            <div className="rounded-lg bg-white/15 px-4 py-3 text-sm">
+              <span className="block text-indigo-100">Trạng thái</span>
+              <strong>{baselineInProgress ? 'Đang đánh giá' : 'Đang phát triển'}</strong>
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="grid gap-4 sm:grid-cols-3">
+            <OverviewMetric icon={<ListChecks size={19} />} label="Tổng số câu đầu vào" value={String(baselineProgress.assigned_total)} />
+            <OverviewMetric icon={<BookOpenCheck size={19} />} label="Đã trả lời" value={String(baselineProgress.submitted)} />
+            <OverviewMetric icon={<CircleHelp size={19} />} label="Còn lại" value={String(baselineProgress.remaining)} />
+          </div>
+          <div className="mt-5 flex items-center justify-between text-sm">
+            <span className="font-semibold">Tiến độ đánh giá đầu vào</span>
+            <span className="font-bold text-indigo-700">{baselineProgress.submitted}/{baselineProgress.assigned_total}</span>
+          </div>
+          <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100" aria-label={`Tiến độ ${baselineProgress.completion_percent}%`}>
+            <div className="h-full rounded-full bg-indigo-600 transition-all" style={{ width: `${baselineProgress.completion_percent}%` }} />
+          </div>
+          {assessedSkills.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {assessedSkills.map((skill) => <span key={skill} className="rounded-md bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700">{skillLabel(skill)}</span>)}
+            </div>
+          )}
+        </section>
         {lastGradedAnswer && (
-          <section className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
+          <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-3 flex items-center justify-between gap-3">
               <div>
                 <h2 className="font-semibold text-gray-900">
@@ -276,6 +400,15 @@ export default function QuestionsPage() {
               </button>
             </div>
             {renderAiResult(lastGradedAnswer, true)}
+            <div className="mt-4 flex flex-wrap gap-2">
+              <button onClick={() => setLastGradedAnswer(null)} className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700">
+                Câu tiếp theo <ArrowRight size={16} />
+              </button>
+              <button onClick={() => setLastGradedAnswer(null)} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                <RotateCcw size={16} /> Quay lại danh sách
+              </button>
+              <Link href="/member/development" className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Về trang tổng quan</Link>
+            </div>
           </section>
         )}
 
@@ -372,22 +505,22 @@ export default function QuestionsPage() {
           </section>
         )}
 
-        <section className="bg-white rounded-xl border border-gray-200 shadow-sm">
+        <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
           <div className="px-5 py-4 border-b border-gray-100">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h2 className="font-semibold text-gray-900">
-                  {unansweredBaselineCount > 0 ? 'Bài đánh giá tư duy CNTT' : 'Question được cá nhân hóa'}
+                  {baselineInProgress ? 'Câu hỏi đánh giá đầu vào' : 'Câu hỏi được cá nhân hóa'}
                 </h2>
                 <p className="text-sm text-gray-500 mt-1">
-                  {unansweredBaselineCount > 0
-                    ? 'Hoàn thành 5 câu trắc nghiệm để hệ thống phân hóa câu hỏi tiếp theo.'
-                    : 'Danh sách đã được sắp xếp theo skill profile và độ khó hiện tại của bạn.'}
+                  {baselineInProgress
+                    ? `Hoàn thành ${baselineProgress.assigned_total} câu của phiên hiện tại. Trả lời sai vẫn được tính là đã nộp.`
+                    : 'Danh sách được sắp xếp theo hồ sơ kỹ năng và độ khó hiện tại.'}
                 </p>
               </div>
-              {unansweredBaselineCount > 0 && (
-                <span className="px-3 py-1 bg-[#1E90FF]/10 text-[#1E90FF] rounded-full text-xs font-medium">
-                  Đã làm {completedBaselineCount}/{baselineQuestions.length}
+              {baselineProgress.assigned_total > 0 && (
+                <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+                  Đã làm {baselineProgress.submitted}/{baselineProgress.assigned_total}
                 </span>
               )}
             </div>
@@ -396,24 +529,26 @@ export default function QuestionsPage() {
             {questions.length === 0 ? (
               <div className="p-8 text-center text-sm text-gray-500">Chưa có question phù hợp.</div>
             ) : (
-              questions.map((question) => {
+              questions.map((question, index) => {
                 const answer = answerByQuestionId.get(question.id);
                 return (
-                  <div key={question.id} className="p-5">
+                  <article key={question.id} className="p-5 transition-colors hover:bg-slate-50/70">
                     <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                      <div>
+                      <div className="flex min-w-0 gap-4">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-indigo-50 text-sm font-bold text-indigo-700">{index + 1}</span>
+                        <div className="min-w-0">
                         <div className="flex flex-wrap gap-2 mb-2">
                           {question.is_baseline && (
-                            <span className="px-2 py-0.5 text-xs font-medium rounded bg-[#1E90FF]/10 text-[#1E90FF]">Baseline</span>
+                            <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">Đánh giá đầu vào</span>
                           )}
-                          <span className="px-2 py-0.5 text-xs font-medium rounded bg-slate-100 text-slate-700">{question.difficulty}</span>
+                          <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">{difficultyLabels[question.difficulty] || question.difficulty}</span>
                           {question.skill_key && (
-                            <span className="px-2 py-0.5 text-xs font-medium rounded bg-violet-100 text-violet-700">{question.skill_key}</span>
+                            <span className="rounded bg-violet-50 px-2 py-0.5 text-xs font-medium text-violet-700">{skillLabel(question.skill_key)}</span>
                           )}
                           <span className="px-2 py-0.5 text-xs font-medium rounded bg-gray-100 text-gray-700">Độ khó {question.numeric_difficulty}/10</span>
                           <span className="px-2 py-0.5 text-xs font-medium rounded bg-emerald-100 text-emerald-700">+{question.points} điểm</span>
                           {answer && (
-                            <span className="px-2 py-0.5 text-xs font-medium rounded bg-violet-100 text-violet-700">{answer.status}</span>
+                            <span className="rounded bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700">Đã đánh giá</span>
                           )}
                         </div>
                         <h3 className="font-medium text-gray-900">{question.title}</h3>
@@ -422,6 +557,7 @@ export default function QuestionsPage() {
                         )}
                         <p className="text-sm text-gray-600 mt-1 whitespace-pre-wrap">{question.question}</p>
                         {answer && renderAiResult(answer)}
+                        </div>
                       </div>
                       <button
                         onClick={() => {
@@ -433,12 +569,13 @@ export default function QuestionsPage() {
                           );
                           setSubmissionError('');
                         }}
-                        className="px-4 py-2 bg-[#1E90FF] text-white rounded-lg hover:bg-[#1a7de0] text-sm font-medium"
+                        disabled={Boolean(answer && question.is_baseline)}
+                        className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500"
                       >
-                        {answer ? 'Cập nhật answer' : 'Trả lời'}
+                        {answer && question.is_baseline ? 'Đã nộp' : answer ? 'Tiếp tục' : 'Bắt đầu'} <ChevronRight size={16} />
                       </button>
                     </div>
-                  </div>
+                  </article>
                 );
               })
             )}
@@ -474,24 +611,38 @@ export default function QuestionsPage() {
       </main>
 
       {selectedQuestion && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4" onClick={() => setSelectedQuestion(null)}>
-          <div className="bg-white rounded-xl max-w-2xl w-full border border-gray-200 shadow-xl" onClick={(e) => e.stopPropagation()}>
-            <div className="px-5 py-4 border-b border-gray-100">
-              <h2 className="font-semibold text-gray-900">{selectedQuestion.title}</h2>
-              <p className="text-sm text-gray-600 mt-1">{selectedQuestion.question}</p>
-              <div className="flex flex-wrap gap-2 mt-3">
-                {selectedQuestion.skill_key && (
-                  <span className="px-2 py-0.5 text-xs font-medium rounded bg-violet-100 text-violet-700">{selectedQuestion.skill_key}</span>
-                )}
-                <span className="px-2 py-0.5 text-xs font-medium rounded bg-gray-100 text-gray-700">
-                  Độ khó {selectedQuestion.numeric_difficulty}/10
-                </span>
-                <span className="px-2 py-0.5 text-xs font-medium rounded bg-emerald-100 text-emerald-700">
-                  +{selectedQuestion.points} điểm
-                </span>
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/50 p-3 sm:p-6">
+          <div className="mx-auto min-h-full max-w-3xl rounded-lg bg-white shadow-2xl">
+            <div className="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 py-4 sm:px-6">
+              <div className="flex items-center justify-between gap-3">
+                <button onClick={() => setSelectedQuestion(null)} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-slate-600 hover:bg-slate-100">
+                  <ArrowLeft size={18} /> Danh sách câu hỏi
+                </button>
+                <span className="text-sm font-semibold text-indigo-700">{baselineProgress.submitted}/{baselineProgress.assigned_total}</span>
+              </div>
+              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                <div className="h-full rounded-full bg-indigo-600" style={{ width: `${baselineProgress.completion_percent}%` }} />
               </div>
             </div>
-            <div className="p-5">
+            <div className="px-5 py-6 sm:px-8 sm:py-8">
+              <div className="flex flex-wrap gap-2">
+                {selectedQuestion.is_baseline && <span className="rounded bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-700">Đánh giá đầu vào</span>}
+                {selectedQuestion.skill_key && (
+                  <span className="rounded bg-violet-50 px-2 py-1 text-xs font-semibold text-violet-700">{skillLabel(selectedQuestion.skill_key)}</span>
+                )}
+                <span className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">
+                  {difficultyLabels[selectedQuestion.difficulty] || selectedQuestion.difficulty} · {selectedQuestion.numeric_difficulty}/10
+                </span>
+                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700">
+                  <Sparkles size={13} /> +{selectedQuestion.points} XP
+                </span>
+              </div>
+              <h2 className="mt-5 text-2xl font-bold text-slate-900">{selectedQuestion.title}</h2>
+              <p className="mt-3 whitespace-pre-wrap text-base leading-7 text-slate-700">{selectedQuestion.question}</p>
+              {selectedQuestion.expected_duration_minutes && (
+                <p className="mt-3 inline-flex items-center gap-1.5 text-sm text-slate-500"><Clock3 size={16} /> Khoảng {selectedQuestion.expected_duration_minutes} phút</p>
+              )}
+              <div className="mt-7">
               {selectedQuestion.question_type === 'multiple_choice' && selectedQuestion.options ? (
                 <div className="grid gap-3" role="radiogroup" aria-label="Chọn đáp án">
                   {Object.entries(selectedQuestion.options).map(([key, value]) => {
@@ -506,13 +657,13 @@ export default function QuestionsPage() {
                           setAnswerText(key);
                           setSubmissionError('');
                         }}
-                        className={`flex min-h-14 items-center gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors ${
+                        className={`flex min-h-16 items-center gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                           selected
-                            ? 'border-[#1E90FF] bg-blue-50 text-blue-900 ring-1 ring-[#1E90FF]'
-                            : 'border-gray-200 bg-white text-gray-700 hover:border-blue-300 hover:bg-blue-50/50'
+                            ? 'border-indigo-500 bg-indigo-50 text-indigo-950 ring-1 ring-indigo-500'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/50'
                         }`}
                       >
-                        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-semibold ${selected ? 'bg-[#1E90FF] text-white' : 'bg-gray-100 text-gray-700'}`}>
+                        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-semibold ${selected ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'}`}>
                           {key}
                         </span>
                         <span>{value}</span>
@@ -528,7 +679,7 @@ export default function QuestionsPage() {
                     setSubmissionError('');
                   }}
                   rows={8}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-[#1E90FF] focus:border-[#1E90FF]"
+                  className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500"
                 />
               )}
               {submissionError && (
@@ -536,18 +687,41 @@ export default function QuestionsPage() {
                   {submissionError}
                 </p>
               )}
-              <div className="flex justify-end gap-2 mt-4">
-                <button onClick={() => setSelectedQuestion(null)} className="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm">
-                  Hủy
+              <div className="mt-6 flex flex-col-reverse justify-end gap-2 sm:flex-row">
+                <button onClick={() => setSelectedQuestion(null)} disabled={submitting} className="min-h-11 rounded-lg border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                  Quay lại
                 </button>
-                <button onClick={submitAnswer} disabled={submitting || !answerText.trim()} className="px-4 py-2 bg-[#1E90FF] text-white rounded-lg text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50">
-                  {submitting ? 'Đang nộp' : selectedQuestion.question_type === 'multiple_choice' ? 'Nộp đáp án' : 'Nộp answer'}
+                <button onClick={submitAnswer} disabled={submitting || !answerText.trim()} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
+                  {submitting && <LoaderCircle size={16} className="animate-spin" />}
+                  {submitting ? 'Đang nộp...' : 'Xác nhận câu trả lời'}
                 </button>
+              </div>
               </div>
             </div>
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function OverviewMetric({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-3 rounded-lg bg-slate-50 p-3">
+      <span className="flex h-9 w-9 items-center justify-center rounded-md bg-indigo-50 text-indigo-700">{icon}</span>
+      <div>
+        <p className="text-xs text-slate-500">{label}</p>
+        <p className="font-bold text-slate-900">{value}</p>
+      </div>
+    </div>
+  );
+}
+
+function ResultMetric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md bg-slate-50 px-3 py-2">
+      <p className="text-xs text-slate-500">{label}</p>
+      <p className="mt-0.5 font-bold text-slate-900">{value}</p>
     </div>
   );
 }

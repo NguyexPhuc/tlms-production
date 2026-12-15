@@ -20,6 +20,12 @@ services:
         value: "false"
       - key: WEB_CONCURRENCY
         value: "1"
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DB_MAX_OVERFLOW
+        value: "5"
+      - key: DB_POOL_RECYCLE_SECONDS
+        value: "300"
 
 envVarGroups:
   - name: tlms-production
@@ -112,6 +118,14 @@ envVarGroups:
         value: "0"
       - key: WEEKLY_CUP_DURATION_HOURS
         value: "24"
+      - key: WEEKLY_CUP_PREVIEW_ENABLED
+        value: "true"
+      - key: WEEKLY_CUP_PREVIEW_EMAILS
+        value: member@gmail.com
+      - key: WEEKLY_CUP_PREVIEW_SECRET
+        generateValue: true
+      - key: WEEKLY_CUP_PREVIEW_DURATION_MINUTES
+        value: "60"
       - key: ZALO_INTEGRATION_ENABLED
         value: "false"
       - key: ZALO_PROVIDER

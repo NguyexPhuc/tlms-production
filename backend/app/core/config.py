@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     
     # Database
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/tlms"
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 5
+    DB_POOL_RECYCLE_SECONDS: int = 300
     
     # S4H Auth Service - Identity Provider
     S4H_AUTH_BASE_URL: str = "http://api-auth.aisteamx.edu.vn"
@@ -122,6 +125,10 @@ class Settings(BaseSettings):
     WEEKLY_CUP_OPEN_WEEKDAY: int = 4  # Monday=0, Friday=4
     WEEKLY_CUP_OPEN_HOUR: int = 0
     WEEKLY_CUP_DURATION_HOURS: int = 24
+    WEEKLY_CUP_PREVIEW_ENABLED: bool = False
+    WEEKLY_CUP_PREVIEW_EMAILS: str = ""
+    WEEKLY_CUP_PREVIEW_SECRET: str = ""
+    WEEKLY_CUP_PREVIEW_DURATION_MINUTES: int = 60
 
     # Optional Zalo OA Daily Task Quiz integration. Secrets stay in environment variables.
     ZALO_READ_ONLY: bool = True

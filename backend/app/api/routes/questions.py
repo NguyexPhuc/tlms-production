@@ -49,7 +49,18 @@ async def list_questions(
         target_member_level=target_member_level.value if target_member_level else None,
         include_archived=include_archived,
     )
-    return QuestionListResponse(questions=questions, total=len(questions))
+    baseline_progress = await question_service.get_baseline_progress(
+        db,
+        current_user,
+        visible_questions=questions,
+        target_member_level=target_member_level.value if target_member_level else None,
+        include_archived=include_archived,
+    )
+    return QuestionListResponse(
+        questions=questions,
+        total=len(questions),
+        baseline_progress=baseline_progress,
+    )
 
 
 @router.patch(

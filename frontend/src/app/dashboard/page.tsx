@@ -75,44 +75,31 @@ export default function DashboardPage() {
   }, [user, canUseAdmin]);
 
   useEffect(() => {
-    const loadDevelopment = async () => {
+    const loadOverview = async () => {
       if (!user) return;
-      try {
-        const data = await apiClient.getDevelopmentDashboard();
-        setDevelopment(data);
-      } catch (err) {
-        console.error('Failed to load development dashboard:', err);
+
+      const [developmentResult, questLimitResult, researchResult] = await Promise.allSettled([
+        apiClient.getDevelopmentDashboard(),
+        isLearningAccount ? apiClient.getDailyQuestLimit() : Promise.resolve(null),
+        isLearningAccount ? apiClient.getMyResearchProgress() : Promise.resolve(null),
+      ]);
+
+      if (developmentResult.status === 'fulfilled') {
+        setDevelopment(developmentResult.value);
+      } else {
+        console.error('Failed to load development dashboard:', developmentResult.reason);
       }
 
-      if (!isLearningAccount) {
+      if (questLimitResult.status === 'fulfilled') {
+        setDailyQuestLimit(questLimitResult.value);
+      } else {
+        console.error('Failed to load daily quest dashboard stats:', questLimitResult.reason);
         setDailyQuestLimit(null);
-        return;
       }
 
-      try {
-        const limit = await apiClient.getDailyQuestLimit();
-        setDailyQuestLimit(limit);
-      } catch (err) {
-        console.error('Failed to load daily quest dashboard stats:', err);
-        setDailyQuestLimit(null);
-      }
+      setResearchProgress(researchResult.status === 'fulfilled' ? researchResult.value : null);
     };
-    loadDevelopment();
-  }, [user, isLearningAccount]);
-
-  useEffect(() => {
-    const loadResearchProgress = async () => {
-      if (!user || !isLearningAccount) {
-        setResearchProgress(null);
-        return;
-      }
-      try {
-        setResearchProgress(await apiClient.getMyResearchProgress());
-      } catch {
-        setResearchProgress(null);
-      }
-    };
-    loadResearchProgress();
+    void loadOverview();
   }, [user, isLearningAccount]);
 
   const handleLogout = async () => {

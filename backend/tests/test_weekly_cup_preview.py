@@ -1,0 +1,72 @@
+import uuid
+
+import pytest
+
+from app.core.exceptions import BadRequestException, ForbiddenException
+from app.models.user import User, UserRole, UserStatus
+from app.services.cup import IT_QUIZ_QUESTIONS, WeeklyCupService
+
+
+def _user(email: str = "member@gmail.com") -> User:
+    return User(
+        id=uuid.uuid4(),
+        s4h_user_id=f"test-{uuid.uuid4()}",
+        email=email,
+        roles=[UserRole.MEMBER.value],
+        status=UserStatus.ACTIVE,
+        discipline_score=100,
+        current_xp=0,
+    )
+
+
+def _enable_preview(service: WeeklyCupService, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_ENABLED", True)
+    monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_EMAILS", "member@gmail.com")
+    monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_SECRET", "test-only-secret-with-at-least-32-characters")
+    monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_DURATION_MINUTES", 60)
+
+
+def test_preview_scores_complete_answers_without_official_side_effects(monkeypatch: pytest.MonkeyPatch):
+    service = WeeklyCupService()
+    _enable_preview(service, monkeypatch)
+    user = _user()
+
+    started = service.start_preview(user)
+    answers = {question["id"]: question["answer"] for question in IT_QUIZ_QUESTIONS}
+    result = service.submit_preview(user, started["preview_token"], answers)
+
+    assert result["score"] == len(IT_QUIZ_QUESTIONS)
+    assert result["total_questions"] == 20
+    assert result["affects_official_ranking"] is False
+    assert "dashboard" not in result
+    assert "award" not in result
+
+
+def test_preview_rejects_incomplete_answers(monkeypatch: pytest.MonkeyPatch):
+    service = WeeklyCupService()
+    _enable_preview(service, monkeypatch)
+    user = _user()
+    started = service.start_preview(user)
+
+    with pytest.raises(BadRequestException):
+        service.submit_preview(user, started["preview_token"], {"q01": "A"})
+
+
+def test_preview_token_is_bound_to_allowlisted_user(monkeypatch: pytest.MonkeyPatch):
+    service = WeeklyCupService()
+    _enable_preview(service, monkeypatch)
+    owner = _user()
+    started = service.start_preview(owner)
+    other = _user("other@example.com")
+
+    with pytest.raises(ForbiddenException):
+        service.submit_preview(other, started["preview_token"], {})
+
+
+def test_preview_requires_safe_secret(monkeypatch: pytest.MonkeyPatch):
+    service = WeeklyCupService()
+    _enable_preview(service, monkeypatch)
+    monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_SECRET", "short")
+
+    with pytest.raises(ForbiddenException):
+        service.start_preview(_user())

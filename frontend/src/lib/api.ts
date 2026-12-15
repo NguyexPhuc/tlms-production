@@ -41,7 +41,11 @@ import {
   AutoScheduleRequest,
   AutoScheduleResult
 } from '@/types/profile';
-import { ForceSyncAllUsersResponse } from '@/types/schedule';
+import {
+  ForceSyncAllUsersResponse,
+  ScheduleSyncResponse,
+  WeekScheduleResponse,
+} from '@/types/schedule';
 import {
   AchievementDashboard,
   DailyTaskAssignRequest,
@@ -69,6 +73,8 @@ import {
 } from '@/types/quest';
 import {
   WeeklyCupDashboard,
+  WeeklyCupPreviewStartResponse,
+  WeeklyCupPreviewSubmitResponse,
   WeeklyCupStartResponse,
   WeeklyCupSubmitResponse,
 } from '@/types/cup';
@@ -409,13 +415,13 @@ class ApiClient {
 
   // ============ Schedule & Attendance ============
 
-  async getWeekSchedules(weekStart: string): Promise<any> {
-    const response = await this.client.get(`/schedules/week/${weekStart}`);
+  async getWeekSchedules(weekStart: string): Promise<WeekScheduleResponse> {
+    const response = await this.client.get<WeekScheduleResponse>(`/schedules/week/${weekStart}`);
     return response.data;
   }
 
-  async syncStudentSchedule(weekStart: string, force: boolean = false): Promise<any> {
-    const response = await this.client.post(`/schedules/week/${weekStart}/sync`, null, {
+  async syncStudentSchedule(weekStart: string, force: boolean = false): Promise<ScheduleSyncResponse> {
+    const response = await this.client.post<ScheduleSyncResponse>(`/schedules/week/${weekStart}/sync`, null, {
       params: { force },
     });
     return response.data;
@@ -795,6 +801,22 @@ class ApiClient {
 
   async submitWeeklyCupQuiz(answers: Record<string, string>): Promise<WeeklyCupSubmitResponse> {
     const response = await this.client.post<WeeklyCupSubmitResponse>('/cups/weekly/submit', { answers });
+    return response.data;
+  }
+
+  async startWeeklyCupPreview(): Promise<WeeklyCupPreviewStartResponse> {
+    const response = await this.client.post<WeeklyCupPreviewStartResponse>('/cups/weekly/preview/start');
+    return response.data;
+  }
+
+  async submitWeeklyCupPreview(
+    previewToken: string,
+    answers: Record<string, string>,
+  ): Promise<WeeklyCupPreviewSubmitResponse> {
+    const response = await this.client.post<WeeklyCupPreviewSubmitResponse>('/cups/weekly/preview/submit', {
+      preview_token: previewToken,
+      answers,
+    });
     return response.data;
   }
 

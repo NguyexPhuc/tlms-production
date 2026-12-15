@@ -54,6 +54,7 @@ class ClassScheduleResponse(BaseModel):
     end_datetime: datetime
     is_cancelled: bool
     description: Optional[str] = None
+    updated_at: datetime
     
     class Config:
         from_attributes = True
@@ -136,3 +137,16 @@ class WeekScheduleResponse(BaseModel):
     class_schedules: List[ClassScheduleResponse] = []
     attendances: List[AttendanceResponse] = []
     stats: Optional[AttendanceStatsResponse] = None
+    data_source: str = "none"
+    last_synced_at: Optional[datetime] = None
+
+
+class ScheduleSyncResponse(BaseModel):
+    status: str
+    source: str
+    message: str
+    week_start: date
+    synced_at: Optional[datetime] = None
+    class_count: int = 0
+    schedule_count: int = 0
+    schedules: List[ScheduleResponse] = Field(default_factory=list)

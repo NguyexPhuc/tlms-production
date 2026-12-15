@@ -11,7 +11,11 @@ settings = get_settings()
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=settings.DEBUG,
-    future=True
+    future=True,
+    pool_pre_ping=True,
+    pool_size=max(1, settings.DB_POOL_SIZE),
+    max_overflow=max(0, settings.DB_MAX_OVERFLOW),
+    pool_recycle=max(60, settings.DB_POOL_RECYCLE_SECONDS),
 )
 
 # Create async session factory

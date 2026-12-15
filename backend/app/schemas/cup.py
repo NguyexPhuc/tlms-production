@@ -92,6 +92,12 @@ class WeeklyCupEligibility(BaseModel):
     can_submit: bool = False
 
 
+class WeeklyCupPreviewAccess(BaseModel):
+    available: bool = False
+    reason: Optional[str] = None
+    affects_official_ranking: bool = False
+
+
 class WeeklyCupDashboardResponse(BaseModel):
     event: Optional[WeeklyCupEventResponse] = None
     cups: List[CupDefinitionResponse]
@@ -102,6 +108,7 @@ class WeeklyCupDashboardResponse(BaseModel):
     min_discipline_score: float
     next_event_at: Optional[datetime] = None
     updated_at: datetime
+    preview: WeeklyCupPreviewAccess
 
 
 class WeeklyCupStartResponse(BaseModel):
@@ -119,3 +126,25 @@ class WeeklyCupSubmitResponse(BaseModel):
     total_questions: int
     duration_seconds: int
     dashboard: WeeklyCupDashboardResponse
+
+
+class WeeklyCupPreviewStartResponse(BaseModel):
+    message: str
+    preview_token: str
+    questions: List[WeeklyCupQuestion]
+    started_at: datetime
+    expires_at: datetime
+    affects_official_ranking: bool = False
+
+
+class WeeklyCupPreviewSubmitRequest(BaseModel):
+    preview_token: str
+    answers: Dict[str, str]
+
+
+class WeeklyCupPreviewSubmitResponse(BaseModel):
+    message: str
+    score: int
+    total_questions: int
+    duration_seconds: int
+    affects_official_ranking: bool = False

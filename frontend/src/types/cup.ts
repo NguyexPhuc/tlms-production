@@ -81,6 +81,12 @@ export interface WeeklyCupEligibility {
   can_submit: boolean;
 }
 
+export interface WeeklyCupPreviewAccess {
+  available: boolean;
+  reason?: string | null;
+  affects_official_ranking: false;
+}
+
 export interface WeeklyCupDashboard {
   event?: WeeklyCupEvent | null;
   cups: CupDefinition[];
@@ -91,6 +97,7 @@ export interface WeeklyCupDashboard {
   min_discipline_score: number;
   next_event_at?: string | null;
   updated_at: string;
+  preview?: WeeklyCupPreviewAccess;
 }
 
 export interface WeeklyCupStartResponse {
@@ -104,4 +111,21 @@ export interface WeeklyCupSubmitResponse {
   total_questions: number;
   duration_seconds: number;
   dashboard: WeeklyCupDashboard;
+}
+
+export interface WeeklyCupPreviewStartResponse {
+  message: string;
+  preview_token: string;
+  questions: WeeklyCupQuestion[];
+  started_at: string;
+  expires_at: string;
+  affects_official_ranking: false;
+}
+
+export interface WeeklyCupPreviewSubmitResponse {
+  message: string;
+  score: number;
+  total_questions: number;
+  duration_seconds: number;
+  affects_official_ranking: false;
 }

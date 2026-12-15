@@ -84,6 +84,16 @@ export interface AchievementDashboard {
   badges: AchievementBadgeProgress[];
 }
 
+export interface DailyQuestProgress {
+  daily_total: number;
+  daily_completed: number;
+  daily_remaining: number;
+  daily_completion_percent: number;
+  assigned_task_remaining: number;
+  business_date: string;
+  updated_at?: string | null;
+}
+
 export interface MemberDevelopmentDashboard {
   member_level: MemberLevel;
   current_xp: number;
@@ -97,6 +107,7 @@ export interface MemberDevelopmentDashboard {
   completed_tasks: number;
   pending_tasks: number;
   daily_completion_rate: number;
+  daily_quest_progress: DailyQuestProgress;
   attendance_status?: DailyTaskStatus | null;
   promotion_eligible: boolean;
   unread_notifications: number;

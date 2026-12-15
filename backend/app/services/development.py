@@ -26,7 +26,7 @@ from app.models.development import (
     TaskProgressUpdate,
     UserQuestionAnswer,
 )
-from app.models.quest import DailyQuest, DailyQuestStatus
+from app.models.quest import DailyQuest, DailyQuestStatus, DailyQuestType
 from app.models.task import Task, TaskCreatorType, TaskDifficulty, TaskStatus, UserTask
 from app.models.user import MemberLevel, User, UserRole, UserStatus
 from app.schemas.development import DailyTaskAssignRequest
@@ -173,6 +173,40 @@ class DevelopmentService:
 
     def _now(self) -> datetime:
         return datetime.now(VN_TIMEZONE).replace(tzinfo=None)
+
+    @staticmethod
+    def summarize_daily_quest_progress(
+        quests: List[DailyQuest],
+        business_date: date,
+        assigned_task_remaining: int,
+    ) -> dict:
+        daily_total = len(quests)
+        daily_completed = sum(
+            1 for quest in quests if quest.status == DailyQuestStatus.COMPLETED
+        )
+        updated_at = max(
+            (
+                quest.completed_at
+                or quest.reviewed_at
+                or quest.submitted_at
+                or quest.created_at
+                for quest in quests
+            ),
+            default=None,
+        )
+        return {
+            "daily_total": daily_total,
+            "daily_completed": daily_completed,
+            "daily_remaining": max(0, daily_total - daily_completed),
+            "daily_completion_percent": round(
+                daily_completed / daily_total * 100.0, 1
+            )
+            if daily_total
+            else 0.0,
+            "assigned_task_remaining": assigned_task_remaining,
+            "business_date": business_date,
+            "updated_at": updated_at,
+        }
 
     def _require_manager(self, user: User) -> None:
         if not (user.is_admin() or user.is_mentor()):
@@ -1008,7 +1042,10 @@ class DevelopmentService:
 
     async def get_member_dashboard(self, db: AsyncSession, user: User) -> dict:
         roadmap = await self.ensure_member_roadmap(db, user)
-        today = date.today()
+        now = self._now()
+        today = now.date()
+        business_day_start = datetime.combine(today, time.min)
+        business_day_end = business_day_start + timedelta(days=1)
         today_tasks = list(
             (
                 await db.execute(
@@ -1053,6 +1090,27 @@ class DevelopmentService:
         pending_tasks = sum(1 for task in today_tasks if task.status not in [TaskStatus.COMPLETED, TaskStatus.APPROVED])
         daily_completion_rate = round((completed_tasks / len(today_tasks) * 100.0), 1) if today_tasks else 0.0
 
+        daily_quests = list(
+            (
+                await db.execute(
+                    select(DailyQuest).where(
+                        DailyQuest.user_id == user.id,
+                        DailyQuest.quest_type == DailyQuestType.DAILY,
+                        DailyQuest.created_at >= business_day_start,
+                        DailyQuest.created_at < business_day_end,
+                    )
+                )
+            ).scalars().all()
+        )
+        assigned_task_remaining = sum(
+            1
+            for task in [*today_tasks, *assigned_tasks]
+            if task.status not in [TaskStatus.COMPLETED, TaskStatus.APPROVED]
+        )
+        daily_quest_progress = self.summarize_daily_quest_progress(
+            daily_quests, today, assigned_task_remaining
+        )
+
         notifications = list(
             (
                 await db.execute(
@@ -1086,6 +1144,7 @@ class DevelopmentService:
             "completed_tasks": completed_tasks,
             "pending_tasks": pending_tasks,
             "daily_completion_rate": daily_completion_rate,
+            "daily_quest_progress": daily_quest_progress,
             "attendance_status": report.attendance_status if report else None,
             "promotion_eligible": user.is_ready_to_promote,
             "unread_notifications": unread_count,

@@ -1,11 +1,13 @@
 """Weekly cup competition service."""
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 import pytz
-from sqlalchemy import func, or_, select
+from jose import JWTError, jwt
+from sqlalchemy import or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -16,6 +18,8 @@ from app.models.user import User, UserRole, UserStatus
 
 
 VN_TIMEZONE = pytz.timezone("Asia/Ho_Chi_Minh")
+PREVIEW_TOKEN_ALGORITHM = "HS256"
+PREVIEW_TOKEN_KIND = "weekly-cup-preview"
 
 
 CUP_DEFINITIONS: List[Dict[str, Any]] = [
@@ -75,6 +79,10 @@ class WeeklyCupService:
     @property
     def duration_hours(self) -> int:
         return max(1, int(self.settings.WEEKLY_CUP_DURATION_HOURS))
+
+    @property
+    def preview_duration_minutes(self) -> int:
+        return max(5, min(int(self.settings.WEEKLY_CUP_PREVIEW_DURATION_MINUTES), 180))
 
     def _now_utc(self) -> datetime:
         return datetime.utcnow()
@@ -164,6 +172,93 @@ class WeeklyCupService:
             if answers.get(question_id) == question["answer"]:
                 score += 1
         return score
+
+    def _validate_answers(self, questions: List[Dict[str, Any]], answers: Dict[str, str]) -> None:
+        expected = {question["id"]: {option["id"] for option in question["options"]} for question in questions}
+        missing = [question_id for question_id in expected if question_id not in answers]
+        invalid = [
+            question_id
+            for question_id, answer in answers.items()
+            if question_id not in expected or answer not in expected[question_id]
+        ]
+        if missing:
+            raise BadRequestException(f"Bạn cần trả lời đủ {len(questions)} câu trước khi nộp.")
+        if invalid or len(answers) != len(expected):
+            raise BadRequestException("Đáp án bài kiểm tra không hợp lệ.")
+
+    def _preview_access(self, user: User) -> Tuple[bool, Optional[str]]:
+        if not self.settings.WEEKLY_CUP_PREVIEW_ENABLED:
+            return False, "Chế độ xem trước chưa được bật."
+        if len(self.settings.WEEKLY_CUP_PREVIEW_SECRET) < 32:
+            return False, "Chế độ xem trước chưa được cấu hình an toàn."
+
+        allowed_emails = {
+            email.strip().lower()
+            for email in self.settings.WEEKLY_CUP_PREVIEW_EMAILS.split(",")
+            if email.strip()
+        }
+        if user.email.lower() not in allowed_emails:
+            return False, "Tài khoản này không nằm trong danh sách xem trước."
+
+        eligible, reason = self._is_eligible_user(user)
+        if not eligible:
+            return False, reason
+        return True, None
+
+    def start_preview(self, user: User) -> Dict[str, Any]:
+        available, reason = self._preview_access(user)
+        if not available:
+            raise ForbiddenException(reason or "Bạn không có quyền dùng chế độ xem trước.")
+
+        started_at = datetime.now(timezone.utc)
+        expires_at = started_at + timedelta(minutes=self.preview_duration_minutes)
+        preview_token = jwt.encode(
+            {
+                "sub": str(user.id),
+                "kind": PREVIEW_TOKEN_KIND,
+                "started_at": int(started_at.timestamp()),
+                "exp": expires_at,
+            },
+            self.settings.WEEKLY_CUP_PREVIEW_SECRET,
+            algorithm=PREVIEW_TOKEN_ALGORITHM,
+        )
+        return {
+            "message": "Đã mở bài thi thử. Kết quả không tính vào giải chính thức.",
+            "preview_token": preview_token,
+            "questions": self._public_questions(IT_QUIZ_QUESTIONS),
+            "started_at": started_at.replace(tzinfo=None),
+            "expires_at": expires_at.replace(tzinfo=None),
+            "affects_official_ranking": False,
+        }
+
+    def submit_preview(self, user: User, preview_token: str, answers: Dict[str, str]) -> Dict[str, Any]:
+        available, reason = self._preview_access(user)
+        if not available:
+            raise ForbiddenException(reason or "Bạn không có quyền dùng chế độ xem trước.")
+
+        try:
+            payload = jwt.decode(
+                preview_token,
+                self.settings.WEEKLY_CUP_PREVIEW_SECRET,
+                algorithms=[PREVIEW_TOKEN_ALGORITHM],
+            )
+            if payload.get("kind") != PREVIEW_TOKEN_KIND or payload.get("sub") != str(user.id):
+                raise JWTError("Preview token does not belong to this user")
+            started_at = datetime.fromtimestamp(int(payload["started_at"]), tz=timezone.utc)
+        except (JWTError, KeyError, TypeError, ValueError) as exc:
+            raise BadRequestException("Phiên thi thử không hợp lệ hoặc đã hết hạn.") from exc
+
+        self._validate_answers(IT_QUIZ_QUESTIONS, answers)
+        now = datetime.now(timezone.utc)
+        duration_seconds = max(0, int((now - started_at).total_seconds()))
+        score = self._score_answers(IT_QUIZ_QUESTIONS, answers)
+        return {
+            "message": "Đã chấm bài thi thử. Kết quả không được lưu và không tính vào bảng xếp hạng.",
+            "score": score,
+            "total_questions": len(IT_QUIZ_QUESTIONS),
+            "duration_seconds": duration_seconds,
+            "affects_official_ranking": False,
+        }
 
     def _user_summary(self, user: Optional[User]) -> Optional[Dict[str, Any]]:
         if user is None:
@@ -369,9 +464,20 @@ class WeeklyCupService:
             )
         ).scalar_one_or_none()
 
-    async def get_dashboard(self, db: AsyncSession, user: User) -> Dict[str, Any]:
-        cups = await self.ensure_catalog(db)
-        event = await self.ensure_current_event(db)
+    async def get_dashboard(
+        self,
+        db: AsyncSession,
+        user: User,
+        prepared_event: Optional[WeeklyCupEvent] = None,
+    ) -> Dict[str, Any]:
+        event = prepared_event or await self.ensure_current_event(db)
+        cups = list(
+            (
+                await db.execute(
+                    select(CupDefinition).order_by(CupDefinition.sort_order.asc())
+                )
+            ).scalars().all()
+        )
         award_map = await self._awards_by_cup_id(db)
         event_award = await self._award_for_event(db, event)
         my_attempt = await self._attempt_for_user(db, event, user)
@@ -405,8 +511,9 @@ class WeeklyCupService:
         can_submit = bool(event_is_open and eligible and my_attempt is not None and my_attempt.submitted_at is None)
         include_questions = can_submit
 
-        awarded_count = (await db.execute(select(func.count(UserCup.id)))).scalar() or 0
+        awarded_count = len(award_map)
         active_cup_count = len([cup for cup in cups if cup.is_active])
+        preview_available, preview_reason = self._preview_access(user)
 
         return {
             "event": self._serialize_event(event, event_award, include_questions=include_questions) if event else None,
@@ -426,6 +533,11 @@ class WeeklyCupService:
             "min_discipline_score": self.min_discipline_score,
             "next_event_at": self._next_event_at(),
             "updated_at": self._now_utc(),
+            "preview": {
+                "available": preview_available,
+                "reason": preview_reason,
+                "affects_official_ranking": False,
+            },
         }
 
     async def start_current_quiz(self, db: AsyncSession, user: User) -> Dict[str, Any]:
@@ -441,21 +553,30 @@ class WeeklyCupService:
 
         attempt = await self._attempt_for_user(db, event, user)
         if attempt is None:
-            attempt = WeeklyCupAttempt(
-                event_id=event.id,
-                user_id=user.id,
-                answers={},
-                total_questions=len(event.questions or IT_QUIZ_QUESTIONS),
-                started_at=self._now_utc(),
+            await db.execute(
+                insert(WeeklyCupAttempt)
+                .values(
+                    event_id=event.id,
+                    user_id=user.id,
+                    answers={},
+                    total_questions=len(event.questions or IT_QUIZ_QUESTIONS),
+                    started_at=self._now_utc(),
+                )
+                .on_conflict_do_nothing(
+                    index_elements=[WeeklyCupAttempt.event_id, WeeklyCupAttempt.user_id]
+                )
             )
-            db.add(attempt)
             await db.flush()
+            attempt = await self._attempt_for_user(db, event, user)
         elif attempt.submitted_at is not None:
             raise BadRequestException("Bạn đã nộp bài kiểm tra cup tuần này.")
 
+        if attempt is None:
+            raise BadRequestException("Không thể bắt đầu bài kiểm tra lúc này.")
+
         return {
             "message": "Bài kiểm tra đã bắt đầu.",
-            "dashboard": await self.get_dashboard(db, user),
+            "dashboard": await self.get_dashboard(db, user, prepared_event=event),
         }
 
     async def submit_current_quiz(self, db: AsyncSession, user: User, answers: Dict[str, str]) -> Dict[str, Any]:
@@ -475,23 +596,39 @@ class WeeklyCupService:
 
         now = self._now_utc()
         questions = event.questions or IT_QUIZ_QUESTIONS
+        self._validate_answers(questions, answers)
         score = self._score_answers(questions, answers)
         duration_seconds = max(0, int((now - attempt.started_at).total_seconds()))
 
-        attempt.answers = answers
-        attempt.score = score
-        attempt.total_questions = len(questions)
-        attempt.duration_seconds = duration_seconds
-        attempt.submitted_at = now
-        attempt.updated_at = now
+        updated_attempt_id = (
+            await db.execute(
+                update(WeeklyCupAttempt)
+                .where(
+                    WeeklyCupAttempt.id == attempt.id,
+                    WeeklyCupAttempt.submitted_at.is_(None),
+                )
+                .values(
+                    answers=answers,
+                    score=score,
+                    total_questions=len(questions),
+                    duration_seconds=duration_seconds,
+                    submitted_at=now,
+                    updated_at=now,
+                )
+                .returning(WeeklyCupAttempt.id)
+            )
+        ).scalar_one_or_none()
+        if updated_attempt_id is None:
+            raise BadRequestException("Bạn đã nộp bài kiểm tra cup tuần này.")
         await db.flush()
+        await db.refresh(attempt)
 
         return {
             "message": "Đã nộp bài kiểm tra cup.",
             "score": score,
             "total_questions": len(questions),
             "duration_seconds": duration_seconds,
-            "dashboard": await self.get_dashboard(db, user),
+            "dashboard": await self.get_dashboard(db, user, prepared_event=event),
         }
 
 

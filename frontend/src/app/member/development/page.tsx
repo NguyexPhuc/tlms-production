@@ -80,6 +80,26 @@ export default function MemberDevelopmentPage() {
     if (user) void loadDashboard();
   }, [isLoading, user, router, loadDashboard]);
 
+  useEffect(() => {
+    const refresh = () => void loadDashboard();
+    const refreshFromStorage = (event: StorageEvent) => {
+      if (event.key === 'tlms_daily_quest_updated_at') refresh();
+    };
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    window.addEventListener('focus', refresh);
+    window.addEventListener('tlms:daily-quest-updated', refresh);
+    window.addEventListener('storage', refreshFromStorage);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('tlms:daily-quest-updated', refresh);
+      window.removeEventListener('storage', refreshFromStorage);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [loadDashboard]);
+
   const handleStart = async (task: UserTask) => {
     try {
       setBusyTask(task.id);
@@ -102,7 +122,9 @@ export default function MemberDevelopmentPage() {
     if (!dashboard) return [];
     const unique = new Map<string, UserTask>();
     [...dashboard.today_tasks, ...(dashboard.assigned_tasks || [])].forEach((task) => unique.set(task.id, task));
-    return Array.from(unique.values());
+    return Array.from(unique.values()).filter(
+      (task) => !['completed', 'approved'].includes(task.status)
+    );
   }, [dashboard]);
 
   if (isLoading || loading || !dashboard) {
@@ -113,7 +135,8 @@ export default function MemberDevelopmentPage() {
     );
   }
 
-  const dailyProgress = Math.min(Math.max(dashboard.daily_completion_rate, 0), 100);
+  const questProgress = dashboard.daily_quest_progress;
+  const dailyProgress = Math.min(Math.max(questProgress.daily_completion_percent, 0), 100);
   const promotionProgress = Math.min(Math.max(dashboard.promotion_progress, 0), 100);
   const roadmap = dashboard.roadmap;
   const roadmapProgress = Math.min(Math.max(roadmap?.progress_percentage ?? 0, 0), 100);
@@ -138,11 +161,64 @@ export default function MemberDevelopmentPage() {
       <main className="mx-auto max-w-6xl space-y-6 px-4 py-6">
         {message && <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{message}</div>}
 
+        <section className="overflow-hidden rounded-lg bg-indigo-600 px-5 py-6 text-white shadow-sm sm:px-7">
+          <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
+            <div>
+              <p className="text-sm font-medium text-indigo-100">Trung tâm phát triển cá nhân</p>
+              <h2 className="mt-1 text-2xl font-bold">Chào {user?.full_name || 'bạn'}, tiếp tục tiến bộ hôm nay</h2>
+              <p className="mt-2 max-w-2xl text-sm text-indigo-100">
+                {currentWeek?.title || roadmap?.current_stage || 'Hoàn thành từng mục tiêu theo lộ trình của bạn.'}
+              </p>
+            </div>
+            <div className="flex gap-2 text-sm">
+              <span className="rounded-md bg-white/15 px-3 py-2">Lv.{dashboard.level}</span>
+              <span className="rounded-md bg-white/15 px-3 py-2">{dashboard.current_xp} XP</span>
+            </div>
+          </div>
+        </section>
+
         <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Metric icon={<Sparkles size={18} />} label="Cấp hiện tại" value={memberLevelLabels[dashboard.member_level] || dashboard.member_level} tone="blue" />
           <Metric icon={<CircleGauge size={18} />} label="Level & XP" value={`Lv.${dashboard.level} · ${dashboard.current_xp} XP`} tone="cyan" />
-          <Metric icon={<CheckCircle2 size={18} />} label="Hôm nay" value={`${dashboard.completed_tasks}/${dashboard.today_tasks.length} xong`} tone="green" />
-          <Metric icon={<ClipboardList size={18} />} label="Cần làm" value={`${visibleTasks.length} nhiệm vụ`} tone="orange" />
+          <Metric
+            icon={<CheckCircle2 size={18} />}
+            label="Daily Quest hôm nay"
+            value={questProgress.daily_total ? `${questProgress.daily_completed}/${questProgress.daily_total} xong` : 'Chưa được giao'}
+            tone="green"
+          />
+          <Metric icon={<ClipboardList size={18} />} label="Việc được giao" value={`${questProgress.assigned_task_remaining} cần làm`} tone="orange" />
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+          <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+            <div>
+              <p className="text-xs font-semibold uppercase text-indigo-600">Mục tiêu hôm nay</p>
+              <h2 className="mt-1 text-lg font-bold">
+                {questProgress.daily_total === 0
+                  ? 'Chưa có Daily Quest hôm nay'
+                  : questProgress.daily_remaining === 0
+                    ? 'Đã hoàn thành mục tiêu hôm nay'
+                    : `Còn ${questProgress.daily_remaining} Daily Quest`}
+              </h2>
+              <p className="mt-1 text-sm text-slate-500">
+                {questProgress.daily_total === 0
+                  ? 'Bộ câu hỏi mới sẽ xuất hiện khi hệ thống giao nhiệm vụ trong ngày.'
+                  : `${questProgress.daily_completed}/${questProgress.daily_total} quest đã hoàn thành · Ngày ${questProgress.business_date}`}
+              </p>
+            </div>
+            {questProgress.daily_remaining > 0 && (
+              <Link href="/candidate" className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">
+                Tiếp tục làm quest <ChevronRight size={16} />
+              </Link>
+            )}
+          </div>
+          <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100" aria-label={`Tiến độ Daily Quest ${dailyProgress}%`}>
+            <div className="h-full rounded-full bg-emerald-500 transition-all" style={{ width: `${dailyProgress}%` }} />
+          </div>
+          <div className="mt-2 flex justify-between text-xs text-slate-500">
+            <span>{dailyProgress.toFixed(0)}% hoàn thành</span>
+            {questProgress.updated_at && <span>Cập nhật {new Date(questProgress.updated_at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</span>}
+          </div>
         </section>
 
         {roadmap && (
@@ -151,9 +227,12 @@ export default function MemberDevelopmentPage() {
               <div>
                 <p className="text-sm font-semibold text-blue-600">Tuần {roadmap.current_week}/{roadmap.total_weeks}</p>
                 <h2 className="mt-1 text-lg font-bold">{currentWeek?.title || roadmap.current_stage}</h2>
-                <p className="mt-1 text-sm text-slate-500">{currentWeek?.stage || roadmap.current_stage} · Ngày {roadmap.current_day}/{roadmap.total_days}</p>
+                <p className="mt-1 text-sm text-slate-500">{currentWeek?.stage || roadmap.current_stage} · Ngày lộ trình {roadmap.current_day}/{roadmap.total_days}</p>
               </div>
-              <strong className="text-2xl text-blue-600">{roadmapProgress.toFixed(0)}%</strong>
+              <div className="text-right">
+                <strong className="text-2xl text-blue-600">{roadmapProgress.toFixed(0)}%</strong>
+                <p className="text-xs text-slate-500">tiến độ thời gian</p>
+              </div>
             </div>
             <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100">
               <div className="h-full rounded-full bg-blue-600 transition-all" style={{ width: `${roadmapProgress}%` }} />
@@ -174,7 +253,7 @@ export default function MemberDevelopmentPage() {
             <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
               <div>
                 <h2 className="font-bold">Việc cần làm</h2>
-                <p className="mt-0.5 text-sm text-slate-500">Daily Task và nhiệm vụ quản lý vừa giao</p>
+                <p className="mt-0.5 text-sm text-slate-500">Nhiệm vụ từ người hướng dẫn, tách riêng Daily Quest</p>
               </div>
               <span className="rounded-md bg-blue-50 px-2.5 py-1 text-sm font-semibold text-blue-700">{visibleTasks.length}</span>
             </div>
@@ -248,17 +327,6 @@ export default function MemberDevelopmentPage() {
           </aside>
         </section>
 
-        {dashboard.today_tasks.length > 0 && (
-          <section className="rounded-lg border border-slate-200 bg-white px-5 py-4 shadow-sm">
-            <div className="flex items-center justify-between text-sm">
-              <span className="font-semibold">Daily Task hôm nay</span>
-              <span className="font-bold text-blue-600">{dailyProgress.toFixed(0)}%</span>
-            </div>
-            <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-100">
-              <div className="h-full rounded-full bg-blue-600" style={{ width: `${dailyProgress}%` }} />
-            </div>
-          </section>
-        )}
       </main>
     </div>
   );

@@ -37,6 +37,16 @@ export interface Question {
 export interface QuestionListResponse {
   questions: Question[];
   total: number;
+  baseline_progress: BaselineProgress;
+}
+
+export interface BaselineProgress {
+  assigned_total: number;
+  submitted: number;
+  correct: number;
+  remaining: number;
+  visible_now: number;
+  completion_percent: number;
 }
 
 export interface QuestionAnswer {
@@ -48,7 +58,7 @@ export interface QuestionAnswer {
   ai_score?: number | null;
   ai_feedback?: string | null;
   ai_confidence?: number | null;
-  ai_breakdown?: Record<string, number | string[] | null> | null;
+  ai_breakdown?: Record<string, number | string | string[] | null> | null;
   manager_score?: number | null;
   final_score?: number | null;
   points_awarded: number;

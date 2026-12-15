@@ -5,7 +5,32 @@ import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { apiClient } from '@/lib/api';
-import { CupDefinition, WeeklyCupDashboard, WeeklyCupLeaderboardEntry } from '@/types/cup';
+import {
+  CupDefinition,
+  WeeklyCupDashboard,
+  WeeklyCupLeaderboardEntry,
+  WeeklyCupPreviewStartResponse,
+  WeeklyCupPreviewSubmitResponse,
+} from '@/types/cup';
+
+const PREVIEW_SESSION_KEY = 'tlms-weekly-cup-preview';
+
+const readPreviewSession = (): WeeklyCupPreviewStartResponse | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PREVIEW_SESSION_KEY);
+    if (!raw) return null;
+    const session = JSON.parse(raw) as WeeklyCupPreviewStartResponse;
+    if (!session.preview_token || new Date(session.expires_at).getTime() <= Date.now()) {
+      window.sessionStorage.removeItem(PREVIEW_SESSION_KEY);
+      return null;
+    }
+    return session;
+  } catch {
+    window.sessionStorage.removeItem(PREVIEW_SESSION_KEY);
+    return null;
+  }
+};
 
 const statusLabels: Record<string, string> = {
   scheduled: 'Sắp mở',
@@ -51,6 +76,8 @@ export default function WeeklyCupsPage() {
   const { user, isLoading, isAuthenticated, logout } = useAuth();
   const [dashboard, setDashboard] = useState<WeeklyCupDashboard | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [previewSession, setPreviewSession] = useState<WeeklyCupPreviewStartResponse | null>(null);
+  const [previewResult, setPreviewResult] = useState<WeeklyCupPreviewSubmitResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [starting, setStarting] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -76,7 +103,9 @@ export default function WeeklyCupsPage() {
     try {
       const data = await apiClient.getWeeklyCupDashboard();
       setDashboard(data);
-      setAnswers(data.my_attempt?.answers || {});
+      const storedPreview = readPreviewSession();
+      setPreviewSession(storedPreview);
+      setAnswers(storedPreview ? {} : data.my_attempt?.answers || {});
     } catch (err) {
       console.error('Failed to load weekly cups:', err);
       setError('Không thể tải sự kiện tranh cup.');
@@ -93,10 +122,11 @@ export default function WeeklyCupsPage() {
     return [...(dashboard?.cups ?? [])].sort((a, b) => a.sort_order - b.sort_order);
   }, [dashboard]);
 
-  const questions = dashboard?.event?.questions ?? [];
+  const questions = previewSession?.questions ?? dashboard?.event?.questions ?? [];
   const answeredCount = questions.filter((question) => answers[question.id]).length;
-  const attemptStartedSeconds = dashboard?.my_attempt?.started_at
-    ? Math.max(0, Math.floor((now.getTime() - new Date(dashboard.my_attempt.started_at).getTime()) / 1000))
+  const activeStartedAt = previewSession?.started_at ?? dashboard?.my_attempt?.started_at;
+  const attemptStartedSeconds = activeStartedAt
+    ? Math.max(0, Math.floor((now.getTime() - new Date(activeStartedAt).getTime()) / 1000))
     : null;
   const countdownTarget = dashboard?.event?.status === 'open' ? dashboard.event.closes_at : dashboard?.next_event_at;
 
@@ -116,10 +146,22 @@ export default function WeeklyCupsPage() {
     setMessage('');
     setError('');
     try {
-      const result = await apiClient.startWeeklyCupQuiz();
-      setDashboard(result.dashboard);
-      setAnswers(result.dashboard.my_attempt?.answers || {});
-      setMessage(result.message);
+      if (dashboard?.my_eligibility.can_start) {
+        const result = await apiClient.startWeeklyCupQuiz();
+        setDashboard(result.dashboard);
+        setPreviewSession(null);
+        setPreviewResult(null);
+        window.sessionStorage.removeItem(PREVIEW_SESSION_KEY);
+        setAnswers(result.dashboard.my_attempt?.answers || {});
+        setMessage(result.message);
+      } else {
+        const result = await apiClient.startWeeklyCupPreview();
+        setPreviewSession(result);
+        setPreviewResult(null);
+        setAnswers({});
+        window.sessionStorage.setItem(PREVIEW_SESSION_KEY, JSON.stringify(result));
+        setMessage(result.message);
+      }
     } catch (err: unknown) {
       setError(getErrorDetail(err, 'Không thể bắt đầu bài kiểm tra lúc này.'));
     } finally {
@@ -137,10 +179,17 @@ export default function WeeklyCupsPage() {
     setMessage('');
     setError('');
     try {
-      const result = await apiClient.submitWeeklyCupQuiz(answers);
-      setDashboard(result.dashboard);
-      setAnswers(result.dashboard.my_attempt?.answers || {});
-      setMessage(`${result.message} Điểm: ${result.score}/${result.total_questions}, thời gian: ${formatDuration(result.duration_seconds)}.`);
+      if (previewSession) {
+        const result = await apiClient.submitWeeklyCupPreview(previewSession.preview_token, answers);
+        setPreviewResult(result);
+        window.sessionStorage.removeItem(PREVIEW_SESSION_KEY);
+        setMessage(`${result.message} Điểm: ${result.score}/${result.total_questions}, thời gian: ${formatDuration(result.duration_seconds)}.`);
+      } else {
+        const result = await apiClient.submitWeeklyCupQuiz(answers);
+        setDashboard(result.dashboard);
+        setAnswers(result.dashboard.my_attempt?.answers || {});
+        setMessage(`${result.message} Điểm: ${result.score}/${result.total_questions}, thời gian: ${formatDuration(result.duration_seconds)}.`);
+      }
     } catch (err: unknown) {
       setError(getErrorDetail(err, 'Không thể nộp bài kiểm tra lúc này.'));
     } finally {
@@ -326,14 +375,27 @@ export default function WeeklyCupsPage() {
                       Bài đã nộp: {dashboard.my_attempt.score}/{dashboard.my_attempt.total_questions} · {formatDuration(dashboard.my_attempt.duration_seconds)}
                     </p>
                   )}
+                  {dashboard.preview?.available && dashboard.event?.status !== 'open' && (
+                    <p className="mt-2 rounded-lg border border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-700">
+                      Chế độ xem trước đang mở cho tài khoản demo. Điểm thi thử không được lưu, không trao cup và không thay đổi bảng xếp hạng chính thức.
+                    </p>
+                  )}
                 </div>
                 {!dashboard.my_attempt?.submitted_at && (
                   <button
                     onClick={handleStart}
-                    disabled={!dashboard.my_eligibility.can_start || starting}
+                    disabled={(!dashboard.my_eligibility.can_start && !dashboard.preview?.available) || starting || Boolean(previewSession && !previewResult)}
                     className="rounded-lg bg-[#1E90FF] px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#1876d1] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
                   >
-                    {starting ? 'Đang mở bài...' : dashboard.my_attempt ? 'Tiếp tục làm bài' : 'Bắt đầu bài test'}
+                    {starting
+                      ? 'Đang mở bài...'
+                      : previewResult
+                        ? 'Thi thử lại'
+                      : previewSession
+                        ? 'Đang làm bản xem trước'
+                        : dashboard.my_eligibility.can_start
+                          ? dashboard.my_attempt ? 'Tiếp tục làm bài' : 'Bắt đầu bài test'
+                          : dashboard.preview?.available ? 'Thi thử ngay' : 'Chưa đến giờ mở'}
                   </button>
                 )}
               </div>
@@ -342,12 +404,13 @@ export default function WeeklyCupsPage() {
             {message && <div className="rounded-xl border border-green-100 bg-green-50 p-4 text-sm text-green-700">{message}</div>}
             {error && <div className="rounded-xl border border-red-100 bg-red-50 p-4 text-sm text-red-600">{error}</div>}
 
-            {dashboard.my_eligibility.can_submit && questions.length > 0 && (
+            {(dashboard.my_eligibility.can_submit || Boolean(previewSession && !previewResult)) && questions.length > 0 && (
               <section className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm">
                 <div className="flex flex-col gap-2 border-b border-gray-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
                   <div>
-                    <h2 className="text-lg font-semibold text-gray-900">Bài kiểm tra CNTT</h2>
+                    <h2 className="text-lg font-semibold text-gray-900">{previewSession ? 'Bài thi thử CNTT' : 'Bài kiểm tra CNTT'}</h2>
                     <p className="mt-1 text-sm text-gray-500">Đã chọn {answeredCount}/{questions.length} câu.</p>
+                    {previewSession && <p className="mt-1 text-xs font-medium text-blue-700">Bản xem trước không tính giải và không ghi vào lịch sử thi chính thức.</p>}
                   </div>
                   <div className="text-sm font-semibold text-[#9333ea]">Thời gian: {formatDuration(attemptStartedSeconds)}</div>
                 </div>
@@ -383,10 +446,10 @@ export default function WeeklyCupsPage() {
                 <div className="mt-5 flex justify-end">
                   <button
                     onClick={handleSubmit}
-                    disabled={submitting}
+                    disabled={submitting || Boolean(previewResult)}
                     className="rounded-lg bg-[#32CD32] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#28a428] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
                   >
-                    {submitting ? 'Đang nộp...' : 'Nộp bài kiểm tra'}
+                    {submitting ? 'Đang nộp...' : previewResult ? 'Đã chấm bản xem trước' : 'Nộp bài kiểm tra'}
                   </button>
                 </div>
               </section>

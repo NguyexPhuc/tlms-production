@@ -124,6 +124,16 @@ class AchievementDashboard(BaseModel):
     badges: List[AchievementBadgeProgress] = Field(default_factory=list)
 
 
+class DailyQuestProgressResponse(BaseModel):
+    daily_total: int = 0
+    daily_completed: int = 0
+    daily_remaining: int = 0
+    daily_completion_percent: float = 0.0
+    assigned_task_remaining: int = 0
+    business_date: date
+    updated_at: Optional[datetime] = None
+
+
 class MemberDevelopmentDashboard(BaseModel):
     member_level: MemberLevel
     current_xp: int
@@ -137,6 +147,7 @@ class MemberDevelopmentDashboard(BaseModel):
     completed_tasks: int
     pending_tasks: int
     daily_completion_rate: float
+    daily_quest_progress: DailyQuestProgressResponse
     attendance_status: Optional[DailyTaskStatus] = None
     promotion_eligible: bool
     unread_notifications: int

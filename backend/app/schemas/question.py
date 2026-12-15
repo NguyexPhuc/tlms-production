@@ -126,7 +126,6 @@ class QuestionResponse(BaseModel):
     creator_type: TaskCreatorType
     created_by_id: Optional[UUID] = None
     options: Optional[Dict[str, str]] = None
-    feedback: Optional[str] = None
     status: QuestionStatus
     created_at: datetime
     updated_at: datetime
@@ -136,9 +135,19 @@ class QuestionResponse(BaseModel):
         use_enum_values = True
 
 
+class BaselineProgressResponse(BaseModel):
+    assigned_total: int = 0
+    submitted: int = 0
+    correct: int = 0
+    remaining: int = 0
+    visible_now: int = 0
+    completion_percent: float = 0.0
+
+
 class QuestionListResponse(BaseModel):
     questions: List[QuestionResponse]
     total: int
+    baseline_progress: BaselineProgressResponse
 
 
 class QuestionAnswerSubmit(BaseModel):

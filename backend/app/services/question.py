@@ -646,6 +646,43 @@ def score_text_answer(
 class QuestionService:
     """Business logic for questions and answers."""
 
+    @staticmethod
+    def summarize_baseline_progress(
+        baseline_question_ids: set[UUID],
+        answers: List[UserQuestionAnswer],
+        visible_questions: List[Question],
+    ) -> Dict[str, Any]:
+        baseline_answers = [
+            answer for answer in answers if answer.question_id in baseline_question_ids
+        ]
+        submitted_ids = {answer.question_id for answer in baseline_answers}
+        correct_ids = {
+            answer.question_id
+            for answer in baseline_answers
+            if float(
+                answer.final_score
+                if answer.final_score is not None
+                else answer.ai_score or 0.0
+            )
+            >= get_settings().AI_AUTO_PASS_SCORE
+        }
+        assigned_total = len(baseline_question_ids)
+        submitted = len(submitted_ids)
+        return {
+            "assigned_total": assigned_total,
+            "submitted": submitted,
+            "correct": len(correct_ids),
+            "remaining": max(0, assigned_total - submitted),
+            "visible_now": sum(
+                1 for question in visible_questions if question.is_baseline
+            ),
+            "completion_percent": round(
+                submitted / assigned_total * 100.0, 1
+            )
+            if assigned_total
+            else 0.0,
+        }
+
     def _normalize_ai_breakdown(self, result: Dict[str, Any], score: float) -> Dict[str, Any]:
         raw_breakdown = result.get("breakdown") if isinstance(result.get("breakdown"), dict) else {}
         aliases = {
@@ -1674,6 +1711,41 @@ class QuestionService:
         await self._record_selection_decisions(db, user, selection_plan, serve_sessions)
         return selected
 
+    async def get_baseline_progress(
+        self,
+        db: AsyncSession,
+        user: User,
+        visible_questions: List[Question],
+        target_member_level: Optional[str] = None,
+        include_archived: bool = False,
+    ) -> Dict[str, Any]:
+        """Return stable baseline-session counts without changing selection policy."""
+        participation = await self._research_participation(db, user.id)
+        if participation is not None and is_active_research_participant(participation):
+            question_pool = await self._research_training_questions(db, participation)
+        else:
+            query = select(Question)
+            if not include_archived:
+                query = query.where(Question.status == QuestionStatus.ACTIVE)
+            if target_member_level:
+                query = query.where(Question.target_member_level == target_member_level)
+            elif not (user.is_admin() or user.is_mentor()):
+                query = query.where(
+                    or_(
+                        Question.source == "system",
+                        Question.target_member_level == user.member_level,
+                    )
+                )
+            question_pool = list((await db.execute(query)).scalars().all())
+
+        baseline_ids = {
+            question.id for question in question_pool if question.is_baseline
+        }
+        answers = await self._user_answers(db, user)
+        return self.summarize_baseline_progress(
+            baseline_ids, answers, visible_questions
+        )
+
     async def submit_answer(
         self,
         db: AsyncSession,
@@ -1843,7 +1915,14 @@ class QuestionService:
 
         is_correct = choice == correct_option
         score = 100.0 if is_correct else 0.0
-        feedback = "Correct answer." if is_correct else f"Correct option: {correct_option}."
+        explanation = (question.feedback or "").strip()
+        feedback = (
+            "Đáp án chính xác."
+            if is_correct
+            else f"Đáp án đúng: {correct_option}."
+        )
+        if explanation:
+            feedback = f"{feedback} {explanation}"
         await self._lock_research_subject(db, user.id)
         existing = (
             await db.execute(
@@ -1863,6 +1942,8 @@ class QuestionService:
             "reasoning": score,
             "application": score,
             "grading_mode": "objective",
+            "selected_option": choice,
+            "correct_option": correct_option,
         }
 
         if existing:

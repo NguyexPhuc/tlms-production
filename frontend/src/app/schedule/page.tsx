@@ -4,14 +4,21 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useRouter } from 'next/navigation';
 import { apiClient } from '@/lib/api';
+import { ArrowLeft, ChevronLeft, ChevronRight, LoaderCircle, RefreshCw } from 'lucide-react';
 import {
   Schedule,
   Shift,
   SHIFT_LABELS,
   Attendance,
   AttendanceStats,
-  ClassSchedule
+  ClassSchedule,
+  WeekScheduleResponse,
 } from '@/types/schedule';
+
+type SyncNotice = {
+  type: 'success' | 'warning' | 'error' | 'info';
+  text: string;
+};
 
 export default function SchedulePage() {
   const { user, refreshUser } = useAuth();
@@ -26,8 +33,12 @@ export default function SchedulePage() {
   const [showStudentIdModal, setShowStudentIdModal] = useState(false);
   const [inputStudentId, setInputStudentId] = useState('');
   const [syncing, setSyncing] = useState(false);
-  const [syncMessage, setSyncMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [savingStudentId, setSavingStudentId] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<SyncNotice | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [dataSource, setDataSource] = useState<'cache' | 'lhu' | 'none'>('none');
   const syncedWeeks = useRef<Set<string>>(new Set());
+  const requestSequence = useRef(0);
   const normalizedStudentId = inputStudentId.trim();
   const studentIdIsValid = /^\d{9}$/.test(normalizedStudentId);
   const studentIdError = normalizedStudentId.length === 0
@@ -69,8 +80,16 @@ export default function SchedulePage() {
     }
     return dates;
   }
+
+  const applyWeekData = useCallback((payload: WeekScheduleResponse, source?: 'cache' | 'lhu' | 'none') => {
+    setSchedules(payload.schedules || []);
+    setClassSchedules(payload.class_schedules || []);
+    setLastSyncedAt(payload.last_synced_at || null);
+    setDataSource(source || payload.data_source || 'none');
+  }, []);
   
   const loadData = useCallback(async () => {
+    const requestId = ++requestSequence.current;
     setLoading(true);
     try {
       const currentDate = new Date();
@@ -80,10 +99,22 @@ export default function SchedulePage() {
       const todayStr = formatDate(currentDate);
       const syncKey = `lhu_synced_${weekStartStr}`;
       const lastSyncedToday = typeof window !== 'undefined' && localStorage.getItem(syncKey) === todayStr;
+      const monthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
+      const monthEnd = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
+      const attendancePromise = Promise.allSettled([
+        apiClient.getMyAttendances({
+          start_date: formatDate(monthStart),
+          end_date: formatDate(monthEnd),
+        }),
+        apiClient.getAttendanceStats({
+          start_date: formatDate(monthStart),
+          end_date: formatDate(monthEnd),
+        }),
+      ]);
 
       const schedulesRes = await apiClient.getWeekSchedules(weekStartStr);
-      setSchedules(schedulesRes.schedules || []);
-      setClassSchedules(schedulesRes.class_schedules || []);
+      if (requestId !== requestSequence.current) return;
+      applyWeekData(schedulesRes);
 
       const hasNoData = !schedulesRes.class_schedules?.length;
       // Auto-sync if: no data at all, OR it's the current week and hasn't been synced today
@@ -94,49 +125,54 @@ export default function SchedulePage() {
 
       if (shouldAutoSync) {
           syncedWeeks.current.add(weekStartStr);
+          setSyncing(true);
+          setSyncMessage({ type: 'info', text: 'Đang kiểm tra lịch mới từ LHU...' });
           try {
             // Force fetch from LHU when current week has stale cached data
             const forceUpdate = !hasNoData && isCurrentWeek && !lastSyncedToday;
-            await apiClient.syncStudentSchedule(weekStartStr, forceUpdate);
+            const syncResult = await apiClient.syncStudentSchedule(weekStartStr, forceUpdate);
+            if (requestId !== requestSequence.current) return;
             if (isCurrentWeek && typeof window !== 'undefined') {
               localStorage.setItem(syncKey, todayStr);
             }
             const res = await apiClient.getWeekSchedules(weekStartStr);
-            setSchedules(res.schedules || []);
-            setClassSchedules(res.class_schedules || []);
-          } catch (err: any) {
-            console.warn('Auto sync failed (student schedule may not be available):', err);
-            if (typeof window !== 'undefined') {
-              localStorage.setItem(syncKey, todayStr);
-            }
+            if (requestId !== requestSequence.current) return;
+            applyWeekData(res, syncResult.source);
+            setLastSyncedAt(syncResult.synced_at || res.last_synced_at || null);
             setSyncMessage({
-              type: 'error',
-              text: err.response?.data?.detail || 'Chưa thể tự đồng bộ lịch từ LHU.',
+              type: syncResult.status === 'cached' ? 'info' : 'success',
+              text: syncResult.message,
             });
+          } catch (err: any) {
+            if (requestId !== requestSequence.current) return;
+            console.warn('Auto sync failed (student schedule may not be available):', err);
+            setSyncMessage({
+              type: hasNoData ? 'error' : 'warning',
+              text: hasNoData
+                ? (err.response?.data?.detail || 'LHU chưa phản hồi và chưa có lịch đã lưu cho tuần này.')
+                : 'Đang hiển thị lịch đã lưu. Chưa thể cập nhật lịch mới từ LHU.',
+            });
+            setDataSource(hasNoData ? 'none' : 'cache');
+          } finally {
+            if (requestId === requestSequence.current) setSyncing(false);
           }
       }
       
-      const monthStart = new Date(currentDate.getFullYear(), currentDate.getMonth(), 1);
-      const monthEnd = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 0);
-      
-      const attendancesRes = await apiClient.getMyAttendances({
-        start_date: formatDate(monthStart),
-        end_date: formatDate(monthEnd)
-      });
-      setAttendances(attendancesRes || []);
-      
-      const statsRes = await apiClient.getAttendanceStats({
-        start_date: formatDate(monthStart),
-        end_date: formatDate(monthEnd)
-      });
-      setStats(statsRes);
+      const [attendancesResult, statsResult] = await attendancePromise;
+      if (requestId !== requestSequence.current) return;
+      if (attendancesResult.status === 'fulfilled') {
+        setAttendances(attendancesResult.value || []);
+      }
+      if (statsResult.status === 'fulfilled') {
+        setStats(statsResult.value);
+      }
       
     } catch (error) {
       console.error('Failed to load schedule data:', error);
     } finally {
       setLoading(false);
     }
-  }, [user?.student_id, weekStart]);
+  }, [applyWeekData, user?.student_id, weekStart]);
 
   useEffect(() => {
     if (user) void loadData();
@@ -147,19 +183,25 @@ export default function SchedulePage() {
       openStudentIdModal();
       return;
     }
+    const requestId = ++requestSequence.current;
+    const hadCachedData = classSchedules.length > 0;
     setSyncing(true);
     setSyncMessage(null);
     try {
       const weekStartStr = formatDate(weekStart);
-      await apiClient.syncStudentSchedule(weekStartStr, true); // force=true: luôn lấy mới từ LHU
-      // Cập nhật localStorage để tránh auto-sync lại ngay sau đó
+      const syncResult = await apiClient.syncStudentSchedule(weekStartStr, true);
+      if (requestId !== requestSequence.current) return;
       if (typeof window !== 'undefined') {
         localStorage.setItem(`lhu_synced_${weekStartStr}`, formatDate(new Date()));
       }
       syncedWeeks.current.add(weekStartStr);
-      await loadData();
-      setSyncMessage({ type: 'success', text: 'Lịch học đã được đồng bộ từ LHU.' });
+      const refreshed = await apiClient.getWeekSchedules(weekStartStr);
+      if (requestId !== requestSequence.current) return;
+      applyWeekData(refreshed, syncResult.source);
+      setLastSyncedAt(syncResult.synced_at || refreshed.last_synced_at || null);
+      setSyncMessage({ type: 'success', text: syncResult.message });
     } catch (error: any) {
+      if (requestId !== requestSequence.current) return;
       console.error('Failed to sync schedule:', error);
 
       if (error.response?.data?.detail?.includes('Student ID') ||
@@ -167,12 +209,15 @@ export default function SchedulePage() {
         openStudentIdModal();
       } else {
         setSyncMessage({
-          type: 'error',
-          text: error.response?.data?.detail || 'Đồng bộ thất bại. Vui lòng thử lại.',
+          type: hadCachedData ? 'warning' : 'error',
+          text: hadCachedData
+            ? 'Đang hiển thị lịch đã lưu. Chưa thể cập nhật lịch mới từ LHU.'
+            : (error.response?.data?.detail || 'LHU chưa phản hồi và chưa có lịch đã lưu cho tuần này.'),
         });
+        setDataSource(hadCachedData ? 'cache' : 'none');
       }
     } finally {
-      setSyncing(false);
+      if (requestId === requestSequence.current) setSyncing(false);
     }
   }
 
@@ -181,26 +226,40 @@ export default function SchedulePage() {
       setSyncMessage({ type: 'error', text: studentIdError || 'MSSV phải gồm đúng 9 chữ số.' });
       return;
     }
-    setSyncing(true);
+    const requestId = ++requestSequence.current;
+    setSavingStudentId(true);
     setSyncMessage(null);
     try {
       await apiClient.updateStudentId(normalizedStudentId);
+      if (requestId !== requestSequence.current) return;
       await refreshUser();
       setShowStudentIdModal(false);
 
       const weekStartStr = formatDate(weekStart);
       try {
-        await apiClient.syncStudentSchedule(weekStartStr, true);
+        setSavingStudentId(false);
+        setSyncing(true);
+        const syncResult = await apiClient.syncStudentSchedule(weekStartStr, true);
+        if (requestId !== requestSequence.current) return;
         if (typeof window !== 'undefined') {
           localStorage.setItem(`lhu_synced_${weekStartStr}`, formatDate(new Date()));
         }
         syncedWeeks.current.add(weekStartStr);
-        await loadData();
-        setSyncMessage({ type: 'success', text: 'Đã lưu MSSV và đồng bộ lịch học thành công.' });
+        const refreshed = await apiClient.getWeekSchedules(weekStartStr);
+        if (requestId !== requestSequence.current) return;
+        applyWeekData(refreshed, syncResult.source);
+        setLastSyncedAt(syncResult.synced_at || refreshed.last_synced_at || null);
+        setSyncMessage({ type: 'success', text: 'Đã lưu MSSV và cập nhật lịch học từ LHU.' });
       } catch (syncError: any) {
+        if (requestId !== requestSequence.current) return;
+        const cached = await apiClient.getWeekSchedules(weekStartStr).catch(() => null);
+        if (cached && requestId === requestSequence.current) applyWeekData(cached);
+        const hasCache = Boolean(cached?.class_schedules?.length);
         setSyncMessage({
-          type: 'error',
-          text: `Đã lưu MSSV nhưng chưa đồng bộ được lịch: ${syncError.response?.data?.detail || 'LHU chưa phản hồi.'}`,
+          type: hasCache ? 'warning' : 'error',
+          text: hasCache
+            ? 'Đã lưu MSSV. Đang hiển thị lịch đã lưu vì LHU chưa phản hồi.'
+            : `Đã lưu MSSV nhưng LHU chưa phản hồi: ${syncError.response?.data?.detail || 'vui lòng thử lại sau.'}`,
         });
       }
     } catch (error: any) {
@@ -210,7 +269,10 @@ export default function SchedulePage() {
         text: error.response?.data?.detail || 'Không thể lưu MSSV.',
       });
     } finally {
-      setSyncing(false);
+      if (requestId === requestSequence.current) {
+        setSavingStudentId(false);
+        setSyncing(false);
+      }
     }
   }
 
@@ -273,6 +335,13 @@ export default function SchedulePage() {
   
   const weekDates = getWeekDates();
   const today = formatDate(new Date());
+  const currentWeekStart = formatDate(getMonday(new Date()));
+  const noticeClasses = {
+    success: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    warning: 'border-amber-200 bg-amber-50 text-amber-800',
+    error: 'border-red-200 bg-red-50 text-red-700',
+    info: 'border-blue-200 bg-blue-50 text-blue-800',
+  };
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -281,7 +350,7 @@ export default function SchedulePage() {
         <div className="max-w-6xl mx-auto px-4 py-4">
           <div className="flex items-center justify-between">
             <div className="min-w-0 flex-1">
-              <h1 className="text-xl font-semibold text-gray-900 truncate">Lịch làm việc</h1>
+              <h1 className="text-xl font-semibold text-gray-900 truncate">Lịch học & làm việc</h1>
               {user?.student_id && (
                 <p className="text-sm text-gray-500 mt-0.5">
                   MSSV: {user.student_id}
@@ -296,9 +365,9 @@ export default function SchedulePage() {
             </div>
             <button
               onClick={() => router.push('/dashboard')}
-              className="ml-4 px-3 py-2 text-sm text-gray-600 hover:text-[#1E90FF] hover:bg-blue-50 rounded-lg transition-colors"
+              className="ml-4 inline-flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-gray-600 hover:bg-blue-50 hover:text-blue-700"
             >
-              ← Quay lại
+              <ArrowLeft size={18} /> Quay lại
             </button>
           </div>
         </div>
@@ -308,13 +377,20 @@ export default function SchedulePage() {
         {syncMessage && (
           <div
             role="status"
-            className={`rounded-lg border px-4 py-3 text-sm ${
-              syncMessage.type === 'success'
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                : 'border-red-200 bg-red-50 text-red-700'
-            }`}
+            className={`flex flex-col gap-2 rounded-lg border px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between ${noticeClasses[syncMessage.type]}`}
           >
-            {syncMessage.text}
+            <span>{syncMessage.text}</span>
+            {(syncMessage.type === 'warning' || syncMessage.type === 'error') && user.student_id && (
+              <button onClick={handleSyncSchedule} disabled={syncing} className="inline-flex items-center gap-1.5 font-semibold underline underline-offset-2 disabled:opacity-50">
+                <RefreshCw size={14} /> Thử lại
+              </button>
+            )}
+          </div>
+        )}
+        {!user.student_id && (
+          <div className="flex flex-col gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800 sm:flex-row sm:items-center sm:justify-between">
+            <span>Thêm MSSV gồm 9 chữ số để đồng bộ lịch học từ LHU.</span>
+            <button onClick={openStudentIdModal} className="font-semibold underline underline-offset-2">Cập nhật MSSV</button>
           </div>
         )}
         {/* Stats Grid */}
@@ -352,30 +428,38 @@ export default function SchedulePage() {
         <div className="bg-white rounded-lg border border-gray-200 shadow-sm">
           <div className="p-4 lg:p-6 border-b border-gray-200">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <h2 className="text-base font-semibold text-gray-900">Lịch tuần</h2>
+              <div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 className="text-base font-semibold text-gray-900">Lịch tuần</h2>
                 <button 
                   onClick={handleSyncSchedule}
                   disabled={syncing}
-                  className="text-xs px-3 py-1.5 bg-blue-50 text-blue-700 rounded-md hover:bg-blue-100 disabled:opacity-50 transition-colors font-medium"
+                  className="inline-flex items-center gap-1.5 rounded-md bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
                 >
+                  {syncing ? <LoaderCircle size={14} className="animate-spin" /> : <RefreshCw size={14} />}
                   {syncing ? 'Đang cập nhật...' : 'Cập nhật từ LHU'}
                 </button>
+                </div>
+                <p className="mt-2 text-xs text-slate-500">
+                  Nguồn: {dataSource === 'lhu' ? 'LHU' : dataSource === 'cache' ? 'lịch đã lưu' : 'chưa có dữ liệu'}
+                  {lastSyncedAt && ` · Cập nhật gần nhất ${new Date(lastSyncedAt).toLocaleString('vi-VN')}`}
+                </p>
               </div>
-              <div className="flex items-center gap-2">
-                <button onClick={previousWeek} className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                  <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
-                  </svg>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button onClick={previousWeek} title="Tuần trước" className="rounded-lg p-2 hover:bg-gray-100">
+                  <ChevronLeft size={20} className="text-gray-600" />
                 </button>
                 <span className="text-sm font-medium text-gray-700 min-w-[140px] text-center">
                   {formatDate(weekDates[0])} - {formatDate(weekDates[6])}
                 </span>
-                <button onClick={nextWeek} className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                  <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5l7 7-7 7" />
-                  </svg>
+                <button onClick={nextWeek} title="Tuần sau" className="rounded-lg p-2 hover:bg-gray-100">
+                  <ChevronRight size={20} className="text-gray-600" />
                 </button>
+                {formatDate(weekStart) !== currentWeekStart && (
+                  <button onClick={() => setWeekStart(getMonday(new Date()))} className="rounded-md border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700">
+                    Tuần này
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -414,7 +498,7 @@ export default function SchedulePage() {
                           {classSchedule ? (
                             <div className="text-xs">
                               <span className="inline-block px-2 py-1 bg-[#FFA500]/20 text-[#c2410c] rounded font-medium">Học</span>
-                              <p className="text-gray-600 mt-1 truncate max-w-[80px] mx-auto" title={classSchedule.subject_name}>
+                              <p className="mx-auto mt-1 max-w-[100px] truncate text-gray-700" title={`${classSchedule.subject_name}${classSchedule.room ? ` · Phòng ${classSchedule.room}` : ''}`}>
                                 {classSchedule.subject_name}
                               </p>
                             </div>
@@ -444,6 +528,12 @@ export default function SchedulePage() {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="flex flex-wrap gap-4 border-t border-slate-100 px-4 py-3 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-2"><i className="h-3 w-3 rounded bg-amber-200" /> Lịch học LHU</span>
+            <span className="inline-flex items-center gap-2"><i className="h-3 w-3 rounded bg-emerald-200" /> Lịch làm việc</span>
+            <span className="inline-flex items-center gap-2"><i className="h-3 w-3 rounded bg-blue-100 ring-1 ring-blue-300" /> Hôm nay</span>
+            <span className="inline-flex items-center gap-2"><i className="h-3 w-3 rounded bg-slate-200" /> Ngày nghỉ</span>
           </div>
         </div>
 
@@ -475,17 +565,17 @@ export default function SchedulePage() {
               <div className="px-6 py-4 bg-gray-50 rounded-b-lg flex justify-end gap-3">
                 <button
                   onClick={() => setShowStudentIdModal(false)}
-                  disabled={syncing}
+                  disabled={syncing || savingStudentId}
                   className="px-4 py-2 text-gray-700 hover:bg-gray-200 rounded-lg transition-colors"
                 >
                   Hủy
                 </button>
                 <button
                   onClick={handleUpdateStudentId}
-                  disabled={!studentIdIsValid || syncing}
+                  disabled={!studentIdIsValid || syncing || savingStudentId}
                   className="px-4 py-2 bg-[#1E90FF] text-white rounded-lg hover:bg-[#1a7de0] disabled:opacity-50 transition-colors shadow-sm"
                 >
-                  {syncing ? 'Đang đồng bộ...' : 'Lưu & Đồng bộ'}
+                  {savingStudentId ? 'Đang lưu...' : syncing ? 'Đang đồng bộ...' : 'Lưu & Đồng bộ'}
                 </button>
               </div>
             </div>

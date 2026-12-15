@@ -3,7 +3,7 @@ Schedule API Routes
 """
 import logging
 from typing import List, Optional
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, Query, Path, Body
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -22,7 +22,8 @@ from app.schemas.schedule import (
     AttendanceResponse,
     AttendanceStatsResponse,
     WeekScheduleRequest,
-    WeekScheduleResponse
+    WeekScheduleResponse,
+    ScheduleSyncResponse,
 )
 
 logger = logging.getLogger(__name__)
@@ -67,16 +68,22 @@ async def get_week_schedules(
     """Get schedules for a specific week"""
     class_schedules = await schedule_service.get_user_class_schedules(db, current_user, week_start)
     schedules = await schedule_service.get_week_schedules(db, current_user, week_start)
+    last_synced_at = max(
+        (item.updated_at for item in class_schedules),
+        default=None,
+    )
 
     return WeekScheduleResponse(
         week_start=week_start,
         week_end=week_start + timedelta(days=6),
         schedules=schedules,
-        class_schedules=class_schedules
+        class_schedules=class_schedules,
+        data_source="cache" if class_schedules else "none",
+        last_synced_at=last_synced_at,
     )
 
 
-@router.post("/week/{week_start}/sync", response_model=List[ScheduleResponse])
+@router.post("/week/{week_start}/sync", response_model=ScheduleSyncResponse)
 async def sync_week_schedule(
     week_start: date = Path(..., description="Start of the week"),
     force: bool = Query(False, description="Force update from LHU API"),
@@ -84,7 +91,39 @@ async def sync_week_schedule(
     current_user: User = Depends(get_current_user)
 ):
     """Sync class schedule and auto-register work shifts"""
-    return await schedule_service.sync_student_schedule(db, current_user, week_start, force_update=force)
+    cached_before = await schedule_service.get_user_class_schedules(
+        db, current_user, week_start
+    )
+    schedules = await schedule_service.sync_student_schedule(
+        db, current_user, week_start, force_update=force
+    )
+    class_schedules = await schedule_service.get_user_class_schedules(
+        db, current_user, week_start
+    )
+    used_cache = bool(cached_before) and not force
+    synced_at = max(
+        (item.updated_at for item in class_schedules),
+        default=None,
+    )
+    status_value = "cached" if used_cache else (
+        "empty" if not class_schedules else "success"
+    )
+    source = "cache" if used_cache else "lhu"
+    messages = {
+        "cached": "Đang sử dụng lịch đã lưu trước đó.",
+        "empty": "LHU không có lịch học trong tuần này.",
+        "success": "Đã cập nhật lịch học từ LHU.",
+    }
+    return ScheduleSyncResponse(
+        status=status_value,
+        source=source,
+        message=messages[status_value],
+        week_start=week_start,
+        synced_at=synced_at or (datetime.utcnow() if source == "lhu" else None),
+        class_count=len(class_schedules),
+        schedule_count=len(schedules),
+        schedules=schedules,
+    )
 
 
 # ============================================

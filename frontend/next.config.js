@@ -3,6 +3,9 @@ const backendUrl = (process.env.BACKEND_URL || 'http://tlms-backend:8000').repla
 
 const nextConfig = {
   output: 'standalone',
+  experimental: {
+    agentUpgrade: 'security',
+  },
   env: {
     NEXT_PUBLIC_API_URL: process.env.NEXT_PUBLIC_API_URL || '/api',
   },

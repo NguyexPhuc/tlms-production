@@ -343,6 +343,8 @@ export default function CandidateDashboard() {
         [quest.id]: EMPTY_PROOF_FORM,
       }));
       setSelectedQuest(result.quest);
+      window.dispatchEvent(new CustomEvent('tlms:daily-quest-updated'));
+      localStorage.setItem('tlms_daily_quest_updated_at', new Date().toISOString());
       void refreshUser();
     } catch (error: any) {
       alert(error.response?.data?.detail || 'Không thể nộp minh chứng quest');
@@ -367,6 +369,8 @@ export default function CandidateDashboard() {
       setSelectedQuest(result.quest);
       const questsData = await apiClient.getDailyQuests();
       applyQuestPayload(questsData);
+      window.dispatchEvent(new CustomEvent('tlms:daily-quest-updated'));
+      localStorage.setItem('tlms_daily_quest_updated_at', new Date().toISOString());
       void refreshUser();
     } catch (error: any) {
       alert(error.response?.data?.detail || 'Không thể nộp đáp án Daily Quest');
