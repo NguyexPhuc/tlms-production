@@ -1,26 +1,32 @@
 # Cup Feature Report
 
-## Nguyên nhân đang khóa
+## Official Friday Cup
 
-Module chính thức chỉ mở khi event status là `open`, được tính theo thứ Sáu và múi giờ `Asia/Ho_Chi_Minh`. Đây là luật đúng, không phải lỗi cần đổi ngày.
+- Mo thu Sau theo gio Viet Nam.
+- Yeu cau chuyen can toi thieu theo cau hinh, mac dinh 80%.
+- Bai thi 20 cau; xep hang theo diem, sau do thoi gian hoan thanh.
+- Chi co tam cup official duoc trao.
+- Backend yeu cau du 20 dap an va kiem tra option ID.
+- Start dung `INSERT ... ON CONFLICT DO NOTHING`; submit dung conditional `UPDATE ... WHERE submitted_at IS NULL RETURNING` de tranh race condition.
 
-## Cơ chế demo an toàn
+## Safe preview
 
-- Feature flag: `WEEKLY_CUP_PREVIEW_ENABLED`.
-- Allowlist: `WEEKLY_CUP_PREVIEW_EMAILS`.
-- Secret riêng tối thiểu 32 ký tự: `WEEKLY_CUP_PREVIEW_SECRET`.
-- Token HS256 gắn `user_id`, loại token, thời điểm bắt đầu và hạn dùng.
-- Preview mặc định 60 phút.
-- Không có tham số `db` trong start/submit preview; không tạo event attempt, award, XP hay rank.
+- Feature flag va allowlist rieng.
+- Token HS256 ngan han, gan voi user ID; secret toi thieu 32 ky tu.
+- Khong co tham so `db` trong start/submit preview.
+- Khong tao official event, attempt, award, XP hay rank.
+- UI hien ro: khong luu, khong trao cup, khong doi bang xep hang.
+- Frontend giu token preview trong `sessionStorage`, khong hardcode secret.
 
-Production Blueprint hiện cấu hình allowlist `member@gmail.com`. Secret dùng `generateValue`, không hardcode.
+## Bang chung
 
-## Kiểm thử
+- 4 backend test moi PASS.
+- Isolated API: 20 cau, cham diem dung, `weekly_cup_attempts` giu `0 -> 0`.
+- Playwright: mo preview, chon 20 dap an, submit, thay 20/20 va nhan khong tinh giai.
 
-- 4 unit test: chấm đủ, thiếu đáp án, token khác user, secret yếu.
-- API thật: 20 câu, score được tính; `weekly_cup_attempts` trước/sau đều bằng 0.
-- Playwright: mở preview, chọn 20 đáp án, submit, thấy 20/20 và nhãn không tính giải.
-- Responsive Cup: 360/390/768/1440/1920.
+## Production status
 
-URL dự kiến sau production deploy: `https://tlms-production.vercel.app/cups`.
-
+- Official Cup hien co van truy cap tai `https://tlms-production.vercel.app/cups`.
+- Frontend moi da live va tuong thich voi backend cu.
+- Backend production chua co hai endpoint preview, vi Render service nam trong workspace khong truy cap duoc.
+- Preview production hien `BLOCKED`; khong duoc mo bang cach bo allowlist, hardcode secret hay dung database production ngoai quy trinh deploy.

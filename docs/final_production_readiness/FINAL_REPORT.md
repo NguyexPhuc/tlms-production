@@ -1,38 +1,46 @@
 # TLMS Final Production Readiness
 
-Ngày kiểm tra: 15/12/2026 (Asia/Ho_Chi_Minh)
+Ngay kiem tra: 15/12/2026 (Asia/Ho_Chi_Minh)
 
-## Phạm vi đã hoàn thành
+## Pham vi da hoan thanh
 
-- Bảo toàn checkout chính tại `P:\tlms`; toàn bộ thay đổi nằm trong worktree `P:\tlms-security-upgrade`, branch `production/final-readiness`.
-- Nâng Next.js và `eslint-config-next` lên 16.5.1; `npm audit` còn 0 advisory.
-- Sửa waterfall ở Dashboard và Schedule bằng cách chạy song song các request độc lập.
-- Bổ sung pool pre-ping/recycle cho PostgreSQL để giảm lỗi connection cũ sau thời gian idle.
-- Tối ưu Cup dashboard, bỏ truy vấn catalog/count lặp và chống nộp đồng thời bằng conditional update.
-- Thêm Cup preview cho allowlist: token ngắn hạn, không ghi attempt, không trao cup, không thay đổi bảng xếp hạng.
-- Preview Vercel đã build và trả HTTP 200.
+- Bao toan checkout chinh tai `P:\tlms`; toan bo thay doi nam trong worktree `P:\tlms-security-upgrade`, branch `production/final-readiness`.
+- Nang Next.js va `eslint-config-next` len 16.5.1; `npm audit` con 0 advisory.
+- Sua waterfall o Dashboard va Schedule bang cach chay song song cac request doc lap.
+- Bo sung `pool_pre_ping`, pool recycle 300 giay va gioi han pool PostgreSQL phu hop mot web worker.
+- Toi uu Cup dashboard, chong nop dong thoi va them Cup preview stateless cho allowlist.
+- Push commit `3e10d142924c2161f76bb04aa79086c53c0ffa06` len `origin/main` theo fast-forward.
+- GitHub Actions production run `#29` PASS.
+- Deploy frontend production Vercel thanh cong: `dpl_CUMNE1qWJMuxsEiKEPMnjL5xV1ee`.
 
-## Bằng chứng
+## Bang chung
 
-- Backend: 137 passed, gồm 133 test hiện có và 4 test Cup mới.
-- ESLint: 0 error, 78 warning cũ.
+- Backend: 137 passed, gom 133 test hien co va 4 test Cup moi.
+- ESLint: 0 error, 78 warning cu.
 - TypeScript: PASS.
 - Next production build: PASS, 32 routes.
-- Playwright: 10/10 PASS, gồm test Cup mới.
-- Responsive: 360, 390, 768, 1440 và 1920 px.
-- Cup preview API thật trên DB cô lập: `weekly_cup_attempts` giữ nguyên `0 -> 0`.
-- RBAC smoke: Candidate, Member, Mentor và Admin cho kết quả 200/403 đúng quyền.
+- Playwright: 10/10 PASS, gom test Cup preview.
+- Responsive: 360, 390, 768, 1440 va 1920 px.
+- Cup preview tren database co lap: `weekly_cup_attempts` giu nguyen `0 -> 0`.
+- RBAC smoke: Candidate, Member, Mentor va Admin cho ket qua 200/403 dung quyen.
+- Production login: email chua dang ky tra 404 dung thong bao; tai khoan ton tai nhung sai mat khau tra 401.
+- Lighthouse production desktop: Performance 98, Accessibility 100, Best Practices 100, SEO 100.
 
-## Trạng thái hiện tại
+## Trang thai production
 
-Frontend preview: `https://tlms-production-koxmkeu0u-doxzjc.vercel.app` (Vercel Authentication).
+- Frontend dung duoc: `https://tlms-production.vercel.app`.
+- Vercel deployment moi da `READY` va alias production tra HTTP 200.
+- Backend dang hoat dong: `https://tlms-api.onrender.com`, `/health` tra HTTP 200.
+- Backend van la ban cu voi 126 routes; hai endpoint Cup preview chua xuat hien.
+- Render service `srv-dbgv22bbc2fs73bmgjj0` thuoc workspace cu `tea-dbgufl9srm7s73eqdqe0`. Tai khoan hien tai chi truy cap workspace trong, nen khong the xem log, cap nhat bien moi hoac trigger deploy an toan.
+- `quangphuc.id.vn` van tro toi IIS tai `13.67.69.121`; `api.quangphuc.id.vn` chua co DNS. Hai custom domain nay chua dung duoc cho TLMS.
 
-Production chưa được thay đổi tại thời điểm checkpoint này. Render CLI cần đăng nhập lại trước khi tạo backend deployment và theo dõi logs. Chỉ cập nhật trạng thái SUCCESS sau khi backend và frontend production cùng được xác minh.
+## Ket luan
 
-| Hạng mục | Trạng thái |
+| Hang muc | Trang thai |
 | --- | --- |
-| FRONTEND PERFORMANCE | PASS trên isolated/preview; chờ production-after |
-| BACKEND PERFORMANCE | PASS trên isolated; chờ production-after |
+| FRONTEND PERFORMANCE | PASS ve render; Lighthouse 98, co latency outlier can tiep tuc monitor |
+| BACKEND PERFORMANCE | PASS tren isolated; production-after BLOCKED |
 | BUSINESS LOGIC | PASS |
 | DATABASE SAFETY | PASS |
 | SECURITY | PASS |
@@ -41,8 +49,11 @@ Production chưa được thay đổi tại thời điểm checkpoint này. Rend
 | DEVELOPMENT | PASS |
 | ADAPTIVE QUESTIONS | PASS |
 | LHU SCHEDULE | BLOCKED cho live VPN; fallback PASS |
-| CUP FEATURE | OPEN trong preview allowlist sau backend deploy |
-| CUP FUNCTIONAL TEST | PASS |
-| PRODUCTION DEPLOYMENT | PENDING |
-| READY FOR VIDEO DEMO | NO cho đến khi production smoke hoàn tất |
+| CUP FEATURE | Official Cup van hoat dong; preview production BLOCKED |
+| CUP FUNCTIONAL TEST | PASS tren isolated va Playwright |
+| FRONTEND PRODUCTION DEPLOYMENT | PASS |
+| BACKEND PRODUCTION DEPLOYMENT | BLOCKED boi quyen Render workspace |
+| CUSTOM DOMAIN | BLOCKED boi DNS |
+| READY FOR VIDEO DEMO | YES tren `tlms-production.vercel.app` cho tinh nang hien co; NO cho Cup preview production |
 
+Khong tuyen bo full production rollout thanh cong cho den khi tai khoan Render duoc cap quyen vao service cu, backend moi live va OpenAPI xuat hien hai endpoint preview.

@@ -1,30 +1,27 @@
 # Demo Guide
 
-## URL
+## Link hien tai
 
 - Web: `https://tlms-production.vercel.app`
 - API docs: `https://tlms-api.onrender.com/docs`
-- Cup: `https://tlms-production.vercel.app/cups`
+- Official Cup: `https://tlms-production.vercel.app/cups`
 
-## Chuẩn bị
+Khong dung `quangphuc.id.vn` cho buoi demo cho den khi DNS duoc sua.
 
-1. Mở `/health` trước 1-2 phút để đánh thức Render free-tier.
-2. Đăng nhập tài khoản demo `member@gmail.com`.
-3. Kiểm tra Dashboard, Daily Quest 5 câu, Development và Schedule trước khi quay.
-4. Không mở DevTools chứa token hoặc secret trong video.
+## Kich ban demo an toan
 
-## Kịch bản Cup
+1. Dang nhap bang tai khoan demo da duoc cap san.
+2. Mo Dashboard va gioi thieu level, XP, ky luat va role.
+3. Mo Development de xem lo trinh tam tuan va tien do.
+4. Mo Questions/Focus Mode va mot ket qua danh gia.
+5. Mo Daily Quest va Limit Quest.
+6. Mo Schedule; neu LHU live khong co VPN, noi ro la integration dang BLOCKED va chi demo fallback.
+7. Mo trang Cup de trinh bay the le official Friday Cup.
 
-1. Từ Dashboard chọn `Tranh Cup`.
-2. Chỉ rõ event chính thức vẫn mở thứ Sáu.
-3. Nhấn `Thi thử ngay` trong banner chế độ xem trước.
-4. Chọn đủ 20 đáp án và nộp.
-5. Giải thích điểm preview không lưu, không trao cup và không đổi bảng xếp hạng.
-6. Bảng official vẫn chỉ chứa attempt thật trong giờ thi.
+Cup preview stateless chua live tren backend production, khong dua vao kich ban demo production. Co the demo preview tren moi truong isolated da test neu can trinh bay co che an toan.
 
-## Giới hạn cần nói rõ
+## Du phong
 
-- Render free-tier có cold start.
-- Live LHU có thể cần mạng/VPN nội bộ; khi lỗi hệ thống dùng cache hợp lệ và không tạo lịch giả.
-- Zalo và Certification vẫn ở trạng thái đang phát triển/read-only theo cấu hình hiện hành.
-
+- Neu Render free tier dang cold start, mo `/health` truoc va doi toi khi HTTP 200.
+- Neu public alias Vercel gap loi, dung deployment URL `https://tlms-production-j078a6nb5-doxzjc.vercel.app` neu quyen truy cap cho phep.
+- Khong seed, reset, sua role hay chay migration trong luc demo.

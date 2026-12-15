@@ -1,24 +1,24 @@
 # Rollback Plan
 
-## Mốc rollback
+## Moc rollback
 
-- Frontend production hiện tại: deployment `dpl_FLccru1GH14aPVbbcp46LghwWakQ`.
-- Git production trước rollout: `origin/main` tại `e5c95c2f85e2c88caeff8aef83ddd1c045b4d6db`.
+- Frontend production moi: `dpl_CUMNE1qWJMuxsEiKEPMnjL5xV1ee`.
+- Frontend production truoc rollout: `dpl_FLccru1GH14aPVbbcp46LghwWakQ`.
+- Git `origin/main` hien tai: `3e10d142924c2161f76bb04aa79086c53c0ffa06`.
+- Git rollback target: `e5c95c2f85e2c88caeff8aef83ddd1c045b4d6db`.
+- Backend van dang chay ban cu; chua co backend deploy moi de rollback.
 
-## Khi nào rollback
+## Khi nao rollback frontend
 
-- Login/register có HTTP 5xx lặp lại sau khi backend warm.
-- Sai RBAC, cộng XP trùng, Daily Quest sai mẫu số.
-- Cup preview ghi vào official attempt/award/rank.
-- Health không ổn định hơn baseline hoặc lỗi migration.
+- Login/register co HTTP 5xx lap lai sau khi backend warm.
+- Sai RBAC, route khong truy cap duoc hoac UI regression nghiem trong.
+- Security headers bi mat hoac API proxy sai dich.
 
-## Thực hiện
+## Thuc hien
 
-1. Dừng promote frontend nếu backend smoke chưa đạt.
-2. Render: rollback về deploy trước bằng Dashboard/CLI sau khi xác nhận service id.
-3. Vercel: promote lại deployment `dpl_FLccru1GH14aPVbbcp46LghwWakQ`.
-4. Nếu chỉ lỗi preview Cup, đặt `WEEKLY_CUP_PREVIEW_ENABLED=false` và redeploy/restart; không cần đổi schema.
-5. Xác minh `/health`, `/login`, auth và dashboard.
+1. Vercel: promote lai deployment `dpl_FLccru1GH14aPVbbcp46LghwWakQ`.
+2. Xac minh `https://tlms-production.vercel.app/login`, API proxy va dashboard.
+3. Neu backend moi duoc deploy sau khi cap quyen Render va co loi, rollback bang deploy artifact truoc trong Dashboard/CLI.
+4. Neu chi loi Cup preview, dat `WEEKLY_CUP_PREVIEW_ENABLED=false` va redeploy/restart; khong can doi schema.
 
-Không chạy downgrade Alembic vì rollout này không có migration mới.
-
+Khong downgrade Alembic vi thay doi nay khong co migration moi. Khong force-push Git trong quy trinh rollback van hanh; dung revert commit hoac deploy artifact cu sau khi duoc phe duyet.
