@@ -99,5 +99,21 @@ def test_baseline_progress_counts_each_question_once():
     assert progress["remaining"] == 0
 
 
+def test_regular_assessment_is_complete_only_after_all_baseline_questions_are_answered():
+    ids = [uuid4() for _ in range(5)]
+    questions = [SimpleNamespace(id=value, is_baseline=True) for value in ids]
+    four_answers = [SimpleNamespace(question_id=value) for value in ids[:4]]
+    five_answers = [SimpleNamespace(question_id=value) for value in ids]
+
+    assert QuestionService.has_completed_baseline(questions, four_answers) is False
+    assert QuestionService.has_completed_baseline(questions, five_answers) is True
+
+
+def test_regular_assessment_without_baseline_bank_is_not_marked_complete():
+    questions = [SimpleNamespace(id=uuid4(), is_baseline=False)]
+
+    assert QuestionService.has_completed_baseline(questions, []) is False
+
+
 def test_public_question_payload_hides_explanation_until_submission():
     assert "feedback" not in QuestionResponse.model_fields

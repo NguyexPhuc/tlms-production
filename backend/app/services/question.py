@@ -683,6 +683,18 @@ class QuestionService:
             else 0.0,
         }
 
+    @staticmethod
+    def has_completed_baseline(
+        questions: List[Question],
+        answers: List[UserQuestionAnswer],
+    ) -> bool:
+        """Return whether a regular member has submitted the full entry assessment."""
+        baseline_ids = {question.id for question in questions if question.is_baseline}
+        if not baseline_ids:
+            return False
+        answered_ids = {answer.question_id for answer in answers}
+        return baseline_ids.issubset(answered_ids)
+
     def _normalize_ai_breakdown(self, result: Dict[str, Any], score: float) -> Dict[str, Any]:
         raw_breakdown = result.get("breakdown") if isinstance(result.get("breakdown"), dict) else {}
         aliases = {
@@ -1691,12 +1703,17 @@ class QuestionService:
             return sorted(questions, key=lambda question: (question.is_baseline is False, question.numeric_difficulty, question.created_at))
 
         participation = await self._research_participation(db, user.id)
-        if participation is not None and is_active_research_participant(participation):
-            questions = await self._research_training_questions(db, participation)
-        answers = await self._user_answers(db, user)
-        if (
+        research_active = (
             participation is not None
             and is_active_research_participant(participation)
+        )
+        if research_active:
+            questions = await self._research_training_questions(db, participation)
+        answers = await self._user_answers(db, user)
+        if not research_active and self.has_completed_baseline(questions, answers):
+            return []
+        if (
+            research_active
             and participation.experiment_group == ResearchExperimentGroup.FIXED.value
         ):
             sequence_items = await self._fixed_sequence_items(db, participation)

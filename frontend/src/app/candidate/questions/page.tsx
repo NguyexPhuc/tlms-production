@@ -210,8 +210,13 @@ export default function QuestionsPage() {
 
   const answerByQuestionId = new Map(answers.map((answer) => [answer.question_id, answer]));
   const baselineInProgress = baselineProgress.assigned_total > 0 && baselineProgress.remaining > 0;
+  const baselineComplete = baselineProgress.assigned_total > 0 && baselineProgress.remaining === 0;
   const assessedSkills = Array.from(
-    new Set(questions.map((question) => question.skill_key).filter(Boolean))
+    new Set(
+      [...questions, ...answers.map((answer) => answer.question).filter((question): question is Question => Boolean(question))]
+        .map((question) => question.skill_key)
+        .filter(Boolean)
+    )
   ) as string[];
   const scoreBreakdownLabels: Record<string, string> = {
     correctness: 'Độ đúng',
@@ -348,16 +353,18 @@ export default function QuestionsPage() {
           <div className="flex flex-col justify-between gap-5 md:flex-row md:items-end">
             <div>
               <div className="flex items-center gap-2 text-sm font-medium text-indigo-100"><Target size={17} /> {user?.member_level ? levelLabels[user.member_level] : 'Thành viên'}</div>
-              <h2 className="mt-2 text-2xl font-bold">{baselineInProgress ? 'Bài đánh giá đầu vào' : 'Bộ câu hỏi theo năng lực'}</h2>
+              <h2 className="mt-2 text-2xl font-bold">
+                {baselineComplete ? 'Đã hoàn thành đánh giá đầu vào' : 'Bài đánh giá đầu vào'}
+              </h2>
               <p className="mt-2 max-w-2xl text-sm text-indigo-100">
-                {baselineInProgress
-                  ? 'Hoàn thành bộ câu hỏi nền tảng để hệ thống có thêm dữ liệu cá nhân hóa lộ trình.'
-                  : 'Các câu hỏi được chọn theo kỹ năng và mức độ hiện tại của bạn.'}
+                {baselineComplete
+                  ? 'Kết quả 5 câu trắc nghiệm đã được ghi nhận để cá nhân hóa lộ trình của bạn.'
+                  : 'Hoàn thành 5 câu trắc nghiệm nền tảng để hệ thống đánh giá năng lực ban đầu.'}
               </p>
             </div>
             <div className="rounded-lg bg-white/15 px-4 py-3 text-sm">
               <span className="block text-indigo-100">Trạng thái</span>
-              <strong>{baselineInProgress ? 'Đang đánh giá' : 'Đang phát triển'}</strong>
+              <strong>{baselineComplete ? 'Đã hoàn thành' : baselineInProgress ? 'Đang đánh giá' : 'Sẵn sàng'}</strong>
             </div>
           </div>
         </section>
@@ -505,17 +512,41 @@ export default function QuestionsPage() {
           </section>
         )}
 
+        {baselineComplete ? (
+          <section className="rounded-lg border border-emerald-200 bg-white p-6 shadow-sm">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-3">
+                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-100 text-emerald-700">
+                  <CheckCircle2 size={24} />
+                </span>
+                <div>
+                  <h2 className="font-semibold text-slate-900">Hoàn thành 5/5 câu trắc nghiệm</h2>
+                  <p className="mt-1 text-sm text-slate-600">
+                    Bạn đã hoàn tất bài đánh giá đầu vào. Không còn câu hỏi nào trong lượt này.
+                  </p>
+                  <p className="mt-2 text-sm font-medium text-emerald-700">
+                    {baselineProgress.correct}/{baselineProgress.assigned_total} câu đạt yêu cầu
+                  </p>
+                </div>
+              </div>
+              <Link
+                href="/member/development"
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+              >
+                Xem tiến độ <ArrowRight size={16} />
+              </Link>
+            </div>
+          </section>
+        ) : (
         <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
           <div className="px-5 py-4 border-b border-gray-100">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h2 className="font-semibold text-gray-900">
-                  {baselineInProgress ? 'Câu hỏi đánh giá đầu vào' : 'Câu hỏi được cá nhân hóa'}
+                  Câu hỏi trắc nghiệm đầu vào
                 </h2>
                 <p className="text-sm text-gray-500 mt-1">
-                  {baselineInProgress
-                    ? `Hoàn thành ${baselineProgress.assigned_total} câu của phiên hiện tại. Trả lời sai vẫn được tính là đã nộp.`
-                    : 'Danh sách được sắp xếp theo hồ sơ kỹ năng và độ khó hiện tại.'}
+                  Chọn một đáp án A, B, C hoặc D cho mỗi câu hỏi. Trả lời sai vẫn được tính là đã nộp.
                 </p>
               </div>
               {baselineProgress.assigned_total > 0 && (
@@ -527,7 +558,7 @@ export default function QuestionsPage() {
           </div>
           <div className="divide-y divide-gray-100">
             {questions.length === 0 ? (
-              <div className="p-8 text-center text-sm text-gray-500">Chưa có question phù hợp.</div>
+              <div className="p-8 text-center text-sm text-gray-500">Chưa có câu hỏi phù hợp.</div>
             ) : (
               questions.map((question, index) => {
                 const answer = answerByQuestionId.get(question.id);
@@ -581,6 +612,7 @@ export default function QuestionsPage() {
             )}
           </div>
         </section>
+        )}
 
         {canManage && pendingAnswers.length > 0 && (
           <section className="bg-white rounded-xl border border-gray-200 shadow-sm">
