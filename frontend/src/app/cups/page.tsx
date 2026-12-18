@@ -437,6 +437,8 @@ export default function WeeklyCupsPage() {
                               ? 'Đang chuẩn bị sự kiện'
                               : dashboard.remaining_cups === 0
                                 ? 'Đã trao đủ 8 cup'
+                              : dashboard.my_attempt && !dashboard.my_attempt.submitted_at
+                                ? 'Phiên thi đã hết giờ'
                                 : 'Chưa đến giờ mở'}
                   </button>
                 )}

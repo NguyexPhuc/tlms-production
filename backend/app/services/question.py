@@ -52,6 +52,8 @@ ADAPTIVE_SELECTION_POLICY_VERSION = get_settings().ADAPTIVE_SELECTION_POLICY_VER
 FIXED_SELECTION_POLICY_VERSION = "fixed-sequence-v1"
 ANSWER_EVALUATION_PROMPT_VERSION = get_settings().ANSWER_EVALUATION_PROMPT_VERSION
 RESPONSE_TIME_OUTLIER_SECONDS = get_settings().RESEARCH_RESPONSE_TIME_OUTLIER_SECONDS
+DEEP_ASSESSMENT_CATEGORY = "ai_deep_assessment"
+DEEP_ASSESSMENT_QUESTION_COUNT = 3
 
 
 BASELINE_QUESTIONS: List[Dict[str, Any]] = [
@@ -1695,7 +1697,12 @@ class QuestionService:
             query = query.where(Question.target_member_level == target_member_level)
         elif not (user.is_admin() or user.is_mentor()):
             query = query.where(
-                or_(Question.source == "system", Question.target_member_level == user.member_level)
+                or_(Question.source == "system", Question.target_member_level == user.member_level),
+                or_(
+                    Question.category.is_(None),
+                    Question.category != DEEP_ASSESSMENT_CATEGORY,
+                    Question.created_by_id == user.id,
+                ),
             )
 
         questions = list((await db.execute(query)).scalars().all())
@@ -1763,6 +1770,327 @@ class QuestionService:
             baseline_ids, answers, visible_questions
         )
 
+    async def _deep_assessment_state(
+        self,
+        db: AsyncSession,
+        user: User,
+    ) -> tuple[bool, List[Question], List[UserQuestionAnswer], List[Question], List[UserQuestionAnswer]]:
+        await self.ensure_system_question_bank(db)
+        baseline_questions = list(
+            (
+                await db.execute(
+                    select(Question).where(
+                        Question.is_baseline.is_(True),
+                        Question.status == QuestionStatus.ACTIVE,
+                    )
+                )
+            ).scalars().all()
+        )
+        all_answers = await self._user_answers(db, user)
+        baseline_complete = self.has_completed_baseline(baseline_questions, all_answers)
+        questions = list(
+            (
+                await db.execute(
+                    select(Question)
+                    .where(
+                        Question.category == DEEP_ASSESSMENT_CATEGORY,
+                        Question.created_by_id == user.id,
+                        Question.status == QuestionStatus.ACTIVE,
+                    )
+                    .order_by(Question.created_at.asc())
+                )
+            ).scalars().all()
+        )
+        question_ids = {question.id for question in questions}
+        answers = [answer for answer in all_answers if answer.question_id in question_ids]
+        return baseline_complete, questions, answers, baseline_questions, all_answers
+
+    def _deep_assessment_response(
+        self,
+        baseline_complete: bool,
+        questions: List[Question],
+        answers: List[UserQuestionAnswer],
+    ) -> Dict[str, Any]:
+        sources = {question.source for question in questions}
+        generation_source = None
+        if sources:
+            generation_source = "ai" if sources == {"ai"} else "fallback" if sources == {"fallback"} else "mixed"
+        message = (
+            "Bạn có thể thực hiện bài đánh giá chuyên sâu bất cứ lúc nào."
+            if questions
+            else "Hoàn thành 5 câu trắc nghiệm để mở đánh giá chuyên sâu bằng AI."
+            if not baseline_complete
+            else "Bạn đã sẵn sàng tạo 3 câu hỏi đánh giá chuyên sâu."
+        )
+        return {
+            "baseline_complete": baseline_complete,
+            "questions": questions,
+            "answers": answers,
+            "generation_source": generation_source,
+            "message": message,
+        }
+
+    async def get_deep_assessment(self, db: AsyncSession, user: User) -> Dict[str, Any]:
+        baseline_complete, questions, answers, _, _ = await self._deep_assessment_state(db, user)
+        return self._deep_assessment_response(baseline_complete, questions, answers)
+
+    def _fallback_deep_questions(self, target_difficulty: float) -> List[Dict[str, Any]]:
+        items = [
+            {
+                "title": "Cơ sở dữ liệu - Tránh đặt trùng ghế",
+                "question": (
+                    "Hai người cùng bấm đặt một ghế xem phim gần như đồng thời. "
+                    "Bạn sẽ thiết kế cách lưu dữ liệu như thế nào để chỉ một người đặt thành công?"
+                ),
+                "skill_key": "database",
+                "topic": "transaction_concurrency",
+                "learning_objective": "Đánh giá khả năng bảo vệ dữ liệu khi nhiều yêu cầu xảy ra cùng lúc.",
+                "rubric": (
+                    "Nêu được ràng buộc duy nhất cho ghế theo suất chiếu, transaction, khóa hoặc cập nhật có điều kiện; "
+                    "xử lý xung đột và trả thông báo rõ ràng cho người đặt sau."
+                ),
+                "accepted_concepts": [
+                    ["ràng buộc duy nhất", "unique constraint"],
+                    ["transaction", "giao dịch"],
+                    ["khóa bản ghi", "row lock", "cập nhật có điều kiện"],
+                    ["rollback", "xử lý xung đột"],
+                ],
+            },
+            {
+                "title": "Backend - Xử lý phiên đăng nhập hết hạn",
+                "question": (
+                    "Một người đang sử dụng ứng dụng thì API trả về lỗi 401 vì phiên đăng nhập đã hết hạn. "
+                    "Backend và frontend nên phối hợp xử lý ra sao để vừa an toàn vừa dễ sử dụng?"
+                ),
+                "skill_key": "backend",
+                "topic": "authentication_recovery",
+                "learning_objective": "Đánh giá tư duy về xác thực, làm mới phiên và trải nghiệm người dùng.",
+                "rubric": (
+                    "Phân biệt access token và refresh token; thử làm mới token một cách an toàn, tránh lặp vô hạn, "
+                    "xóa phiên và yêu cầu đăng nhập lại khi làm mới thất bại."
+                ),
+                "accepted_concepts": [
+                    ["access token", "token truy cập"],
+                    ["refresh token", "token làm mới"],
+                    ["đăng nhập lại", "xóa phiên"],
+                    ["tránh lặp vô hạn", "chỉ retry một lần"],
+                ],
+            },
+            {
+                "title": "Frontend - Ngăn người dùng gửi biểu mẫu hai lần",
+                "question": (
+                    "Người dùng bấm nút Gửi nhiều lần khi mạng chậm và tạo ra dữ liệu trùng. "
+                    "Bạn sẽ thiết kế trạng thái giao diện và phối hợp với API như thế nào để hạn chế lỗi này?"
+                ),
+                "skill_key": "frontend",
+                "topic": "submission_state",
+                "learning_objective": "Đánh giá khả năng quản lý trạng thái tải và chống thao tác trùng.",
+                "rubric": (
+                    "Khóa nút khi đang gửi, hiển thị trạng thái xử lý, xử lý thành công và lỗi rõ ràng; "
+                    "có thể đề cập idempotency key hoặc cơ chế chống trùng ở backend."
+                ),
+                "accepted_concepts": [
+                    ["vô hiệu hóa nút", "disable button"],
+                    ["trạng thái đang gửi", "loading state"],
+                    ["xử lý lỗi", "cho phép thử lại"],
+                    ["idempotency", "chống trùng backend"],
+                ],
+            },
+        ]
+        for item in items:
+            item["numeric_difficulty"] = target_difficulty
+            item["difficulty"] = "hard" if target_difficulty >= 6.5 else "medium"
+        return items
+
+    def _normalize_deep_questions(
+        self,
+        raw_questions: Any,
+        target_difficulty: float,
+    ) -> List[Dict[str, Any]]:
+        if not isinstance(raw_questions, list) or len(raw_questions) != DEEP_ASSESSMENT_QUESTION_COUNT:
+            raise ValueError("AI response must contain exactly three questions")
+        normalized: List[Dict[str, Any]] = []
+        allowed_skills = {"database", "backend", "frontend", "problem_solving", "api", "debugging"}
+        for index, raw in enumerate(raw_questions, start=1):
+            if not isinstance(raw, dict):
+                raise ValueError("AI question is invalid")
+            title = str(raw.get("title") or "").strip()
+            question_text = str(raw.get("question") or "").strip()
+            rubric = str(raw.get("rubric") or "").strip()
+            if not title or not question_text or not rubric:
+                raise ValueError("AI question is missing required content")
+            skill_key = str(raw.get("skill_key") or "problem_solving").strip().lower()
+            if skill_key not in allowed_skills:
+                skill_key = "problem_solving"
+            try:
+                numeric_difficulty = min(max(float(raw.get("numeric_difficulty", target_difficulty)), 1.0), 10.0)
+            except (TypeError, ValueError):
+                numeric_difficulty = target_difficulty
+            concepts: List[List[str]] = []
+            for group in raw.get("accepted_concepts") or []:
+                if isinstance(group, list):
+                    values = [str(value).strip()[:120] for value in group if str(value).strip()]
+                    if values:
+                        concepts.append(values[:5])
+            normalized.append(
+                {
+                    "title": title[:255],
+                    "question": question_text[:3000],
+                    "skill_key": skill_key,
+                    "topic": str(raw.get("topic") or f"deep_assessment_{index}").strip()[:120],
+                    "learning_objective": str(raw.get("learning_objective") or "Đánh giá khả năng phân tích và vận dụng kiến thức.").strip()[:1000],
+                    "rubric": rubric[:3000],
+                    "accepted_concepts": concepts,
+                    "numeric_difficulty": round(numeric_difficulty, 1),
+                    "difficulty": "hard" if numeric_difficulty >= 6.5 else "medium" if numeric_difficulty >= 3.5 else "easy",
+                }
+            )
+        return normalized
+
+    async def generate_deep_assessment(self, db: AsyncSession, user: User) -> Dict[str, Any]:
+        await db.execute(
+            select(User.id).where(User.id == user.id).with_for_update()
+        )
+        baseline_complete, questions, answers, baseline_questions, all_answers = await self._deep_assessment_state(db, user)
+        if not baseline_complete:
+            raise BadRequestException("Bạn cần hoàn thành đủ 5 câu trắc nghiệm trước khi làm đánh giá chuyên sâu.")
+        if len(questions) >= DEEP_ASSESSMENT_QUESTION_COUNT:
+            return self._deep_assessment_response(baseline_complete, questions, answers)
+
+        answer_map = {answer.question_id: answer for answer in all_answers}
+        baseline_results = []
+        scores = []
+        for question in baseline_questions:
+            answer = answer_map.get(question.id)
+            score = float(answer.final_score if answer and answer.final_score is not None else answer.ai_score or 0.0) if answer else 0.0
+            scores.append(score)
+            baseline_results.append(
+                {
+                    "kỹ_năng": question.skill_key or "problem_solving",
+                    "chủ_đề": question.topic,
+                    "điểm": round(score, 1),
+                }
+            )
+        average_score = sum(scores) / len(scores) if scores else 50.0
+        target_difficulty = round(min(max(3.0 + average_score / 100.0 * 4.0, 3.0), 7.0), 1)
+        generation_source = "ai"
+        settings = get_settings()
+        system_prompt = (
+            "Bạn là chuyên gia đánh giá năng lực CNTT cho người học. "
+            "Hãy tạo đúng 3 câu hỏi tự luận tình huống, dễ hiểu, bằng tiếng Việt có dấu. "
+            "Câu hỏi phải kiểm tra khả năng phân tích và vận dụng, không hỏi định nghĩa thuộc lòng. "
+            "Không đưa đáp án vào nội dung câu hỏi. Chỉ trả về JSON hợp lệ, không markdown, dạng "
+            "{\"questions\":[{\"title\":\"...\",\"question\":\"...\",\"skill_key\":\"database|backend|frontend|problem_solving|api|debugging\","
+            "\"topic\":\"...\",\"numeric_difficulty\":1-10,\"learning_objective\":\"...\",\"rubric\":\"...\","
+            "\"accepted_concepts\":[[\"ý tương đương 1\",\"ý tương đương 2\"]]}]}."
+        )
+        user_prompt = (
+            f"Cấp thành viên: {user.member_level.value if hasattr(user.member_level, 'value') else user.member_level}.\n"
+            f"Điểm Baseline trung bình: {average_score:.1f}/100.\n"
+            f"Độ khó mục tiêu: {target_difficulty}/10.\n"
+            f"Kết quả theo kỹ năng: {json.dumps(baseline_results, ensure_ascii=False)}.\n"
+            "Hãy ưu tiên kỹ năng có điểm thấp hơn và tạo ba tình huống khác nhau."
+        )
+        try:
+            result = await ai_json_service.generate_json(system_prompt, user_prompt, max_tokens=1800, temperature=0.3)
+            generated = self._normalize_deep_questions(result.get("questions"), target_difficulty)
+        except Exception as exc:
+            logger.warning("Deep assessment generation failed for %s: %s", user.id, exc)
+            generated = self._fallback_deep_questions(target_difficulty)
+            generation_source = "fallback"
+
+        source_name = (
+            "Gemini AI" if generation_source == "ai" and settings.AI_PROVIDER.lower().strip() == "gemini"
+            else "AI được cấu hình trong TLMS" if generation_source == "ai"
+            else "Cơ chế dự phòng TLMS"
+        )
+        for item in generated[: DEEP_ASSESSMENT_QUESTION_COUNT - len(questions)]:
+            db.add(
+                Question(
+                    title=item["title"],
+                    question=item["question"],
+                    description=item["learning_objective"],
+                    difficulty=self._difficulty_from_value(item["difficulty"]),
+                    category=DEEP_ASSESSMENT_CATEGORY,
+                    topic=item["topic"],
+                    skill_key=item["skill_key"],
+                    question_type="short_answer",
+                    numeric_difficulty=item["numeric_difficulty"],
+                    source=generation_source,
+                    source_name=source_name,
+                    source_license="Nội dung được sinh tự động cho mục đích đánh giá nội bộ",
+                    is_original=True,
+                    verified_status=QuestionVerificationStatus.UNVERIFIED.value,
+                    learning_objective=item["learning_objective"],
+                    is_baseline=False,
+                    points=0,
+                    expected_duration_minutes=10,
+                    target_member_level=user.member_level,
+                    creator_type=TaskCreatorType.AI,
+                    created_by_id=user.id,
+                    expected_answer=item["rubric"],
+                    accepted_concepts=item["accepted_concepts"],
+                    status=QuestionStatus.ACTIVE,
+                )
+            )
+        await db.commit()
+        return await self.get_deep_assessment(db, user)
+
+    async def _submit_deep_assessment_answer(
+        self,
+        db: AsyncSession,
+        user: User,
+        question: Question,
+        answer_text: str,
+    ) -> UserQuestionAnswer:
+        if question.created_by_id != user.id:
+            raise ForbiddenException("Câu hỏi chuyên sâu này không thuộc tài khoản của bạn.")
+        ai_score, ai_feedback, ai_confidence, ai_breakdown = await self._evaluate_answer_with_ai(question, answer_text)
+        existing = (
+            await db.execute(
+                select(UserQuestionAnswer)
+                .where(
+                    UserQuestionAnswer.user_id == user.id,
+                    UserQuestionAnswer.question_id == question.id,
+                )
+                .options(selectinload(UserQuestionAnswer.question))
+            )
+        ).scalar_one_or_none()
+        if existing:
+            answer = existing
+            answer.answer = answer_text
+            answer.ai_score = ai_score
+            answer.ai_feedback = ai_feedback
+            answer.ai_confidence = ai_confidence
+            answer.ai_breakdown = ai_breakdown
+            answer.final_score = ai_score
+            answer.points_awarded = 0
+            answer.status = QuestionAnswerStatus.AI_REVIEWED
+            answer.submitted_at = datetime.utcnow()
+            answer.updated_at = datetime.utcnow()
+        else:
+            answer = UserQuestionAnswer(
+                user_id=user.id,
+                question_id=question.id,
+                answer=answer_text,
+                ai_score=ai_score,
+                ai_feedback=ai_feedback,
+                ai_confidence=ai_confidence,
+                ai_breakdown=ai_breakdown,
+                final_score=ai_score,
+                points_awarded=0,
+                status=QuestionAnswerStatus.AI_REVIEWED,
+            )
+            db.add(answer)
+        await db.commit()
+        return (
+            await db.execute(
+                select(UserQuestionAnswer)
+                .options(selectinload(UserQuestionAnswer.question))
+                .where(UserQuestionAnswer.id == answer.id)
+            )
+        ).scalar_one()
+
     async def submit_answer(
         self,
         db: AsyncSession,
@@ -1773,6 +2101,9 @@ class QuestionService:
         question = await self.get_question_by_id(db, question_id)
         if question.status != QuestionStatus.ACTIVE:
             raise BadRequestException("Question is not active")
+
+        if question.category == DEEP_ASSESSMENT_CATEGORY:
+            return await self._submit_deep_assessment_answer(db, user, question, answer_text)
 
         participation = await self._research_participation(db, user.id)
         if participation is not None and is_active_research_participant(participation):

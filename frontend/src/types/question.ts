@@ -16,6 +16,7 @@ export interface Question {
   question_type: string;
   numeric_difficulty: number;
   source: string;
+  source_name?: string | null;
   learning_objective?: string | null;
   is_baseline: boolean;
   points: number;
@@ -69,4 +70,12 @@ export interface QuestionAnswer {
   reviewed_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface DeepAssessment {
+  baseline_complete: boolean;
+  questions: Question[];
+  answers: QuestionAnswer[];
+  generation_source?: 'ai' | 'fallback' | 'mixed' | string | null;
+  message: string;
 }

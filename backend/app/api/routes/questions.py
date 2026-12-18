@@ -9,6 +9,7 @@ from app.api.deps import get_current_user, require_mentor
 from app.core.database import get_db
 from app.models.user import MemberLevel, User
 from app.schemas.question import (
+    DeepAssessmentResponse,
     QuestionAnswerResponse,
     QuestionAnswerReview,
     QuestionAnswerSubmit,
@@ -20,6 +21,24 @@ from app.schemas.question import (
 from app.services.question import question_service
 
 router = APIRouter(prefix="/questions", tags=["Questions"])
+
+
+@router.get("/deep-assessment", response_model=DeepAssessmentResponse)
+async def get_deep_assessment(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return the optional AI essay assessment without changing adaptive progress."""
+    return await question_service.get_deep_assessment(db, current_user)
+
+
+@router.post("/deep-assessment/generate", response_model=DeepAssessmentResponse)
+async def generate_deep_assessment(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Generate three personalized essay questions after baseline completion."""
+    return await question_service.generate_deep_assessment(db, current_user)
 
 
 @router.post(

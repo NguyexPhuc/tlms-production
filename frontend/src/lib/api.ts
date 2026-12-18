@@ -57,6 +57,7 @@ import {
   PromotionReview,
 } from '@/types/development';
 import {
+  DeepAssessment,
   Question,
   QuestionAnswer,
   QuestionAnswerStatus,
@@ -670,6 +671,16 @@ class ApiClient {
 
   async submitQuestionAnswer(questionId: string, answer: string): Promise<QuestionAnswer> {
     const response = await this.client.post<QuestionAnswer>(`/questions/${questionId}/answer`, { answer });
+    return response.data;
+  }
+
+  async getDeepAssessment(): Promise<DeepAssessment> {
+    const response = await this.client.get<DeepAssessment>('/questions/deep-assessment');
+    return response.data;
+  }
+
+  async generateDeepAssessment(): Promise<DeepAssessment> {
+    const response = await this.client.post<DeepAssessment>('/questions/deep-assessment/generate');
     return response.data;
   }
 

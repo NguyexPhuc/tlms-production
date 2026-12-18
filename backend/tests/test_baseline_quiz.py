@@ -1,8 +1,12 @@
 from app.schemas.question import QuestionResponse
 from datetime import datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import pytest
+
+from app.models.development import QuestionStatus
 from app.services.question import BASELINE_QUESTIONS, QuestionService, score_text_answer
 
 
@@ -87,3 +91,44 @@ def test_adaptive_selection_returns_five_nearest_high_ability_questions():
     assert len(selected) == 5
     assert selected[0].numeric_difficulty == 7.5
     assert all(question.category == "adaptive" for question in selected)
+
+
+def test_deep_assessment_fallback_has_three_clear_vietnamese_scenarios():
+    questions = QuestionService()._fallback_deep_questions(6.0)
+
+    assert len(questions) == 3
+    assert {question["skill_key"] for question in questions} == {"database", "backend", "frontend"}
+    assert all(question["question"] and question["rubric"] for question in questions)
+    assert "đặt trùng ghế" in questions[0]["title"].lower()
+
+
+def test_deep_assessment_rejects_an_incomplete_ai_payload():
+    with pytest.raises(ValueError, match="exactly three"):
+        QuestionService()._normalize_deep_questions([], 5.0)
+
+
+@pytest.mark.asyncio
+async def test_deep_assessment_submission_bypasses_adaptive_and_research_flow(monkeypatch):
+    service = QuestionService()
+    question = SimpleNamespace(
+        id=uuid4(),
+        status=QuestionStatus.ACTIVE,
+        category="ai_deep_assessment",
+    )
+    expected = SimpleNamespace(id=uuid4())
+    monkeypatch.setattr(service, "get_question_by_id", AsyncMock(return_value=question))
+    deep_submit = AsyncMock(return_value=expected)
+    monkeypatch.setattr(service, "_submit_deep_assessment_answer", deep_submit)
+    research_lookup = AsyncMock(side_effect=AssertionError("research flow must not run"))
+    monkeypatch.setattr(service, "_research_participation", research_lookup)
+
+    result = await service.submit_answer(
+        AsyncMock(),
+        SimpleNamespace(id=uuid4()),
+        question.id,
+        "Tôi sẽ dùng transaction và ràng buộc duy nhất.",
+    )
+
+    assert result is expected
+    deep_submit.assert_awaited_once()
+    research_lookup.assert_not_awaited()

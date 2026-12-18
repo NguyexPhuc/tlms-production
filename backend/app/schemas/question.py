@@ -185,3 +185,11 @@ class QuestionAnswerResponse(BaseModel):
     class Config:
         from_attributes = True
         use_enum_values = True
+
+
+class DeepAssessmentResponse(BaseModel):
+    baseline_complete: bool
+    questions: List[QuestionResponse] = Field(default_factory=list)
+    answers: List[QuestionAnswerResponse] = Field(default_factory=list)
+    generation_source: Optional[str] = None
+    message: str

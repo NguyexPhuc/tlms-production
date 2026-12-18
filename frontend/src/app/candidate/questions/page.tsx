@@ -21,7 +21,7 @@ import {
 import { apiClient } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { MemberLevel } from '@/types';
-import { BaselineProgress, Question, QuestionAnswer } from '@/types/question';
+import { BaselineProgress, DeepAssessment, Question, QuestionAnswer } from '@/types/question';
 import { TaskCreatorType, TaskDifficulty } from '@/types/task';
 
 const levelLabels: Record<MemberLevel, string> = {
@@ -52,6 +52,12 @@ function skillLabel(value?: string | null) {
   return skillLabels[value] || value.replaceAll('_', ' ');
 }
 
+function questionSourceLabel(question: Question) {
+  if (question.source !== 'ai') return 'Cơ chế dự phòng TLMS';
+  if (question.source_name?.toLowerCase().includes('gemini')) return 'AI (Gemini)';
+  return question.source_name ? `AI (${question.source_name.replace(/\s+AI$/i, '')})` : 'AI';
+}
+
 export default function QuestionsPage() {
   const router = useRouter();
   const { user, isLoading, refreshUser } = useAuth();
@@ -72,6 +78,9 @@ export default function QuestionsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState('');
   const [lastGradedAnswer, setLastGradedAnswer] = useState<QuestionAnswer | null>(null);
+  const [deepAssessment, setDeepAssessment] = useState<DeepAssessment | null>(null);
+  const [deepGenerating, setDeepGenerating] = useState(false);
+  const [deepError, setDeepError] = useState('');
   const [createForm, setCreateForm] = useState({
     title: '',
     question: '',
@@ -101,6 +110,20 @@ export default function QuestionsPage() {
       setQuestions(questionData.questions);
       setBaselineProgress(questionData.baseline_progress);
       setAnswers(answerData);
+
+      const baselineIsComplete = questionData.baseline_progress.assigned_total > 0
+        && questionData.baseline_progress.remaining === 0;
+      if (baselineIsComplete) {
+        try {
+          setDeepAssessment(await apiClient.getDeepAssessment());
+          setDeepError('');
+        } catch (error) {
+          console.error('Failed to load deep assessment:', error);
+          setDeepError('Chưa thể tải đánh giá chuyên sâu. Bài đánh giá đầu vào của bạn vẫn được giữ nguyên.');
+        }
+      } else {
+        setDeepAssessment(null);
+      }
 
       if (canManage) {
         const pending = await apiClient.listQuestionAnswers(true);
@@ -140,16 +163,31 @@ export default function QuestionsPage() {
       setSubmitting(true);
       setSubmissionError('');
       const gradedAnswer = await apiClient.submitQuestionAnswer(selectedQuestion.id, answerText.trim());
+      const isDeepAssessment = selectedQuestion.category === 'ai_deep_assessment';
       setLastGradedAnswer(gradedAnswer);
       setSelectedQuestion(null);
       setAnswerText('');
-      void refreshUser();
-      window.dispatchEvent(new CustomEvent('tlms:assessment-updated'));
+      if (!isDeepAssessment) {
+        void refreshUser();
+        window.dispatchEvent(new CustomEvent('tlms:assessment-updated'));
+      }
       await loadData();
     } catch (error: any) {
       setSubmissionError(error.response?.data?.detail || 'Không thể nộp câu trả lời. Vui lòng thử lại.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const generateDeepAssessment = async () => {
+    try {
+      setDeepGenerating(true);
+      setDeepError('');
+      setDeepAssessment(await apiClient.generateDeepAssessment());
+    } catch (error: any) {
+      setDeepError(error.response?.data?.detail || 'Không thể tạo câu hỏi lúc này. Vui lòng thử lại.');
+    } finally {
+      setDeepGenerating(false);
     }
   };
 
@@ -218,11 +256,28 @@ export default function QuestionsPage() {
         .filter(Boolean)
     )
   ) as string[];
+  const deepAnswers = deepAssessment?.answers ?? [];
+  const deepAnswerByQuestionId = new Map(deepAnswers.map((answer) => [answer.question_id, answer]));
+  const deepScoredAnswers = deepAnswers.filter(
+    (answer) => answer.ai_score !== null && answer.ai_score !== undefined
+  );
+  const deepTotalScore = deepScoredAnswers.length > 0
+    ? deepScoredAnswers.reduce((sum, answer) => sum + Number(answer.ai_score ?? 0), 0) / deepScoredAnswers.length
+    : null;
+  const deepCriteria = ['correctness', 'understanding', 'reasoning', 'application'].map((key) => {
+    const scores = deepScoredAnswers
+      .map((answer) => answer.ai_breakdown?.[key])
+      .filter((value): value is number => typeof value === 'number');
+    return {
+      key,
+      score: scores.length > 0 ? scores.reduce((sum, value) => sum + value, 0) / scores.length : null,
+    };
+  });
   const scoreBreakdownLabels: Record<string, string> = {
-    correctness: 'Độ đúng',
-    understanding: 'Hiểu bài',
-    reasoning: 'Lập luận',
-    application: 'Áp dụng',
+    correctness: 'Tính chính xác',
+    understanding: 'Mức độ hiểu kiến thức',
+    reasoning: 'Khả năng suy luận',
+    application: 'Khả năng vận dụng',
   };
 
   const renderAiResult = (answer: QuestionAnswer, elevated = false) => {
@@ -253,6 +308,10 @@ export default function QuestionsPage() {
     const cardClass = elevated
       ? 'rounded-lg border border-slate-200 bg-white p-5 shadow-sm'
       : 'mt-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm';
+    const isDeepAssessment = answer.question?.category === 'ai_deep_assessment';
+    const gradingSource = breakdown.grading_mode === 'ai'
+      ? `AI${typeof breakdown.ai_provider === 'string' ? ` (${breakdown.ai_provider === 'gemini' ? 'Gemini' : breakdown.ai_provider})` : ''}`
+      : 'Cơ chế dự phòng TLMS';
 
     return (
       <div className={cardClass}>
@@ -268,11 +327,15 @@ export default function QuestionsPage() {
           </div>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div className={`mt-4 grid grid-cols-2 gap-3 ${isDeepAssessment ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
           <ResultMetric label="Điểm" value={`${answer.ai_score.toFixed(0)}/100`} />
-          <ResultMetric label="XP thực nhận" value={`+${answer.points_awarded}`} />
+          {!isDeepAssessment && <ResultMetric label="XP thực nhận" value={`+${answer.points_awarded}`} />}
           <ResultMetric label="Kỹ năng" value={skillLabel(answer.question?.skill_key)} />
         </div>
+
+        {!isObjective && (
+          <p className="mt-3 text-xs font-medium text-slate-500">Nguồn chấm điểm: {gradingSource}</p>
+        )}
 
         {isObjective && (
           <div className="mt-4 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm">
@@ -284,7 +347,12 @@ export default function QuestionsPage() {
           </div>
         )}
 
-        {!isObjective && answer.ai_feedback && <p className="mt-4 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">{answer.ai_feedback}</p>}
+        {!isObjective && answer.ai_feedback && (
+          <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+            <p className="text-xs font-semibold text-slate-500">Nhận xét</p>
+            <p className="mt-1">{answer.ai_feedback}</p>
+          </div>
+        )}
 
         {numericBreakdown.length > 0 && (
           <div className="mt-3 grid grid-cols-2 gap-2 lg:grid-cols-4">
@@ -309,13 +377,13 @@ export default function QuestionsPage() {
           <div className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-2">
             {strengths.length > 0 && (
               <div className="rounded-lg bg-white/80 p-2">
-                <p className="text-xs font-semibold text-[#32CD32]">Điểm tốt</p>
+                <p className="text-xs font-semibold text-[#32CD32]">Điểm mạnh</p>
                 <p className="mt-1 text-xs text-gray-600">{strengths.join(', ')}</p>
               </div>
             )}
             {missing.length > 0 && (
               <div className="rounded-lg bg-white/80 p-2">
-                <p className="text-xs font-semibold text-[#FFA500]">Cần bổ sung</p>
+                <p className="text-xs font-semibold text-[#FFA500]">Điểm cần cải thiện</p>
                 <p className="mt-1 text-xs text-gray-600">{missing.join(', ')}</p>
               </div>
             )}
@@ -323,10 +391,9 @@ export default function QuestionsPage() {
         )}
 
         {!isObjective && answer.ai_confidence !== null && answer.ai_confidence !== undefined && (
-          <details className="mt-4 text-xs text-slate-500">
-            <summary className="cursor-pointer font-medium">Chi tiết đánh giá</summary>
-            <p className="mt-2">Độ tin cậy kỹ thuật của bộ chấm: {(answer.ai_confidence * 100).toFixed(0)}%. Đây không phải phần trăm năng lực của người học.</p>
-          </details>
+          <p className="mt-4 text-xs text-slate-500">
+            Độ tin cậy của kết quả chấm: <strong>{(answer.ai_confidence * 100).toFixed(0)}%</strong>. Chỉ số này không phải phần trăm năng lực của người học.
+          </p>
         )}
       </div>
     );
@@ -513,6 +580,7 @@ export default function QuestionsPage() {
         )}
 
         {baselineComplete ? (
+          <>
           <section className="rounded-lg border border-emerald-200 bg-white p-6 shadow-sm">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex items-start gap-3">
@@ -537,6 +605,102 @@ export default function QuestionsPage() {
               </Link>
             </div>
           </section>
+          <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
+            <div className="border-b border-slate-100 px-5 py-5 sm:px-6">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-indigo-700">
+                    <Sparkles size={17} /> Đánh giá bổ sung, không bắt buộc
+                  </div>
+                  <h2 className="mt-2 text-xl font-bold text-slate-900">Đánh giá chuyên sâu bằng AI</h2>
+                  <p className="mt-1 max-w-2xl text-sm leading-6 text-slate-600">
+                    Ba tình huống được chọn theo kết quả đầu vào của bạn. Hãy trả lời theo cách bạn hiểu; phần này không cộng XP và không thay đổi lộ trình.
+                  </p>
+                </div>
+                {deepAssessment?.questions.length ? (
+                  <span className="w-fit rounded-full bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700">
+                    Đã chấm {deepScoredAnswers.length}/3 câu
+                  </span>
+                ) : null}
+              </div>
+            </div>
+
+            {!deepAssessment?.questions.length ? (
+              <div className="px-5 py-8 text-center sm:px-6">
+                <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-indigo-50 text-indigo-700">
+                  <Sparkles size={24} />
+                </span>
+                <h3 className="mt-3 font-semibold text-slate-900">Sẵn sàng tạo bài đánh giá riêng cho bạn</h3>
+                <p className="mx-auto mt-1 max-w-xl text-sm text-slate-600">
+                  Hệ thống ưu tiên Gemini. Nếu AI tạm thời không khả dụng, TLMS sẽ dùng ba tình huống dự phòng và ghi rõ nguồn.
+                </p>
+                {deepError && <p className="mx-auto mt-3 max-w-xl rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{deepError}</p>}
+                <button
+                  onClick={generateDeepAssessment}
+                  disabled={deepGenerating}
+                  className="mt-5 inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {deepGenerating ? <LoaderCircle size={17} className="animate-spin" /> : <Sparkles size={17} />}
+                  {deepGenerating ? 'AI đang tạo câu hỏi...' : 'Tạo 3 câu hỏi bằng AI'}
+                </button>
+              </div>
+            ) : (
+              <div className="p-5 sm:p-6">
+                {deepTotalScore !== null && (
+                  <div className="mb-5 rounded-lg bg-slate-50 p-4">
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                      <div>
+                        <p className="text-xs font-semibold uppercase text-slate-500">Điểm tổng hiện tại</p>
+                        <p className="mt-1 text-3xl font-bold text-indigo-700">{deepTotalScore.toFixed(0)}<span className="text-base text-slate-500">/100</span></p>
+                      </div>
+                      <div className="grid flex-1 grid-cols-2 gap-2 lg:max-w-3xl lg:grid-cols-4">
+                        {deepCriteria.map(({ key, score }) => (
+                          <div key={key} className="rounded-md bg-white px-3 py-2">
+                            <p className="text-xs text-slate-500">{scoreBreakdownLabels[key]}</p>
+                            <p className="mt-1 font-bold text-slate-900">{score === null ? '--' : score.toFixed(0)}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-4">
+                  {deepAssessment.questions.map((question, index) => {
+                    const answer = deepAnswerByQuestionId.get(question.id);
+                    return (
+                      <article key={question.id} className="rounded-lg border border-slate-200 p-4 sm:p-5">
+                        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="flex h-7 w-7 items-center justify-center rounded-md bg-indigo-50 text-xs font-bold text-indigo-700">{index + 1}</span>
+                              <span className="rounded bg-violet-50 px-2 py-1 text-xs font-medium text-violet-700">{skillLabel(question.skill_key)}</span>
+                              {answer && <span className="rounded bg-emerald-50 px-2 py-1 text-xs font-medium text-emerald-700">Đã được chấm</span>}
+                            </div>
+                            <h3 className="mt-3 font-semibold text-slate-900">{question.title}</h3>
+                            <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">{question.question}</p>
+                            <p className="mt-3 text-xs font-medium text-slate-500">Nguồn tạo câu hỏi: {questionSourceLabel(question)}</p>
+                          </div>
+                          <button
+                            onClick={() => {
+                              setSelectedQuestion(question);
+                              setAnswerText(answer?.answer || '');
+                              setSubmissionError('');
+                            }}
+                            className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+                          >
+                            {answer ? 'Xem và chấm lại' : 'Trả lời'} <ChevronRight size={16} />
+                          </button>
+                        </div>
+                        {answer && renderAiResult(answer)}
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+          </>
         ) : (
         <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
           <div className="px-5 py-4 border-b border-gray-100">
@@ -650,27 +814,41 @@ export default function QuestionsPage() {
                 <button onClick={() => setSelectedQuestion(null)} className="inline-flex min-h-11 items-center gap-2 rounded-lg px-2 text-sm font-semibold text-slate-600 hover:bg-slate-100">
                   <ArrowLeft size={18} /> Danh sách câu hỏi
                 </button>
-                <span className="text-sm font-semibold text-indigo-700">{baselineProgress.submitted}/{baselineProgress.assigned_total}</span>
+                <span className="text-sm font-semibold text-indigo-700">
+                  {selectedQuestion.category === 'ai_deep_assessment'
+                    ? `${deepScoredAnswers.length}/3 đã chấm`
+                    : `${baselineProgress.submitted}/${baselineProgress.assigned_total}`}
+                </span>
               </div>
-              <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
-                <div className="h-full rounded-full bg-indigo-600" style={{ width: `${baselineProgress.completion_percent}%` }} />
-              </div>
+              {selectedQuestion.category !== 'ai_deep_assessment' && (
+                <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-slate-100">
+                  <div className="h-full rounded-full bg-indigo-600" style={{ width: `${baselineProgress.completion_percent}%` }} />
+                </div>
+              )}
             </div>
             <div className="px-5 py-6 sm:px-8 sm:py-8">
               <div className="flex flex-wrap gap-2">
                 {selectedQuestion.is_baseline && <span className="rounded bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-700">Đánh giá đầu vào</span>}
+                {selectedQuestion.category === 'ai_deep_assessment' && <span className="rounded bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-700">Đánh giá chuyên sâu bằng AI</span>}
                 {selectedQuestion.skill_key && (
                   <span className="rounded bg-violet-50 px-2 py-1 text-xs font-semibold text-violet-700">{skillLabel(selectedQuestion.skill_key)}</span>
                 )}
                 <span className="rounded bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-700">
                   {difficultyLabels[selectedQuestion.difficulty] || selectedQuestion.difficulty} · {selectedQuestion.numeric_difficulty}/10
                 </span>
-                <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700">
-                  <Sparkles size={13} /> +{selectedQuestion.points} XP
-                </span>
+                {selectedQuestion.category !== 'ai_deep_assessment' && (
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-700">
+                    <Sparkles size={13} /> +{selectedQuestion.points} XP
+                  </span>
+                )}
               </div>
               <h2 className="mt-5 text-2xl font-bold text-slate-900">{selectedQuestion.title}</h2>
               <p className="mt-3 whitespace-pre-wrap text-base leading-7 text-slate-700">{selectedQuestion.question}</p>
+              {selectedQuestion.category === 'ai_deep_assessment' && (
+                <p className="mt-3 text-xs font-medium text-slate-500">
+                  Nguồn tạo câu hỏi: {questionSourceLabel(selectedQuestion)}
+                </p>
+              )}
               {selectedQuestion.expected_duration_minutes && (
                 <p className="mt-3 inline-flex items-center gap-1.5 text-sm text-slate-500"><Clock3 size={16} /> Khoảng {selectedQuestion.expected_duration_minutes} phút</p>
               )}
@@ -711,6 +889,7 @@ export default function QuestionsPage() {
                     setSubmissionError('');
                   }}
                   rows={8}
+                  placeholder="Nhập câu trả lời bằng cách diễn đạt của bạn. Bạn có thể nêu từng bước xử lý và ví dụ ngắn."
                   className="w-full rounded-lg border border-slate-300 px-4 py-3 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500"
                 />
               )}
@@ -725,7 +904,11 @@ export default function QuestionsPage() {
                 </button>
                 <button onClick={submitAnswer} disabled={submitting || !answerText.trim()} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">
                   {submitting && <LoaderCircle size={16} className="animate-spin" />}
-                  {submitting ? 'Đang nộp...' : 'Xác nhận câu trả lời'}
+                  {submitting
+                    ? 'Đang gửi...'
+                    : selectedQuestion.category === 'ai_deep_assessment'
+                      ? 'Gửi AI đánh giá'
+                      : 'Xác nhận câu trả lời'}
                 </button>
               </div>
               </div>
