@@ -64,6 +64,11 @@ if [ "${RESEARCH_PILOT_AUTO_SETUP:-false}" = "true" ]; then
         --output /tmp/research_real_pilot_export
 fi
 
+# The release script acts only on its designated Render service and event.
+if ! python -m app.scripts.weekly_cup_retry_release; then
+    echo "CUP_RETRY_RELEASE failed; continuing normal service startup"
+fi
+
 # Start the application
 echo "Starting application..."
 exec uvicorn app.main:app \
