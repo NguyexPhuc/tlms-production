@@ -19,6 +19,7 @@ from app.models.task import Task, UserTask, TaskStatus, TaskType
 from app.models.schedule import Schedule, Attendance, ClassSchedule, Shift, AttendanceStatus, RegistrationType
 from app.models.profile import ProfileEvidence, EvidenceStatus
 from app.models.development import MemberRoadmap, MemberSkillProfile, QuestionAttemptHistory
+from app.models.quest import DailyQuest, DailyQuestStatus
 from app.schemas.profile import (
     ProfileEvidenceCreate,
     ProfileEvidenceUpdate,
@@ -291,16 +292,26 @@ class ProfileService:
         user: User
     ) -> TaskStats:
         """Calculate task completion statistics"""
-        # Total completed tasks
+        completed_statuses = [TaskStatus.COMPLETED, TaskStatus.APPROVED]
+
+        # Count both assigned tasks and quest activities shown on the learning path.
         total_result = await db.execute(
             select(func.count(UserTask.id)).where(
                 and_(
                     UserTask.user_id == user.id,
-                    UserTask.status == TaskStatus.COMPLETED
+                    UserTask.status.in_(completed_statuses),
                 )
             )
         )
-        total_completed = total_result.scalar() or 0
+        completed_user_tasks = total_result.scalar() or 0
+        quest_result = await db.execute(
+            select(func.count(DailyQuest.id)).where(
+                DailyQuest.user_id == user.id,
+                DailyQuest.status == DailyQuestStatus.COMPLETED,
+            )
+        )
+        completed_quests = quest_result.scalar() or 0
+        total_completed = completed_user_tasks + completed_quests
         logger.info(f"Task stats for {user.email}: total_completed={total_completed}")
 
         # Core tasks completed
@@ -310,7 +321,7 @@ class ProfileService:
             .where(
                 and_(
                     UserTask.user_id == user.id,
-                    UserTask.status == TaskStatus.COMPLETED,
+                    UserTask.status.in_(completed_statuses),
                     Task.type == TaskType.CORE
                 )
             )
@@ -324,7 +335,7 @@ class ProfileService:
             .where(
                 and_(
                     UserTask.user_id == user.id,
-                    UserTask.status == TaskStatus.COMPLETED,
+                    UserTask.status.in_(completed_statuses),
                     Task.type == TaskType.BOUNTY
                 )
             )
@@ -336,11 +347,17 @@ class ProfileService:
             select(func.sum(UserTask.xp_earned)).where(
                 and_(
                     UserTask.user_id == user.id,
-                    UserTask.status == TaskStatus.COMPLETED
+                    UserTask.status.in_(completed_statuses),
                 )
             )
         )
-        total_xp = xp_result.scalar() or 0
+        quest_xp_result = await db.execute(
+            select(func.sum(DailyQuest.xp_reward)).where(
+                DailyQuest.user_id == user.id,
+                DailyQuest.status == DailyQuestStatus.COMPLETED,
+            )
+        )
+        total_xp = (xp_result.scalar() or 0) + (quest_xp_result.scalar() or 0)
 
         logger.info(f"Task stats: core={core_completed}, bounty={bounty_completed}, total_xp={total_xp}")
 

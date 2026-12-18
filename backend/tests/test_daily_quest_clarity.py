@@ -115,6 +115,7 @@ def test_daily_quest_response_does_not_expose_correct_option():
 def _answer_test_objects():
     service = DailyQuestService()
     service._expire_old_quests = AsyncMock(return_value=0)
+    service._refresh_member_progress = AsyncMock()
     quest = SimpleNamespace(
         id=uuid4(),
         user_id=uuid4(),
@@ -158,6 +159,7 @@ async def test_correct_answer_completes_quest_and_awards_xp_once():
     assert quest.status == DailyQuestStatus.COMPLETED
     assert quest.ai_score == 100.0
     assert user.current_xp == 130
+    service._refresh_member_progress.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -169,6 +171,7 @@ async def test_wrong_answer_can_be_retried_without_xp():
     assert quest.status == DailyQuestStatus.REJECTED
     assert quest.answer_attempt_count == 1
     assert user.current_xp == 100
+    service._refresh_member_progress.assert_not_awaited()
 
 
 @pytest.mark.asyncio

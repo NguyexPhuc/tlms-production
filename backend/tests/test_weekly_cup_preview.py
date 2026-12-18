@@ -8,6 +8,7 @@ from sqlalchemy.dialects import postgresql
 
 from app.core.exceptions import BadRequestException, ForbiddenException
 from app.models.user import User, UserRole, UserStatus
+from app.scripts.reopen_weekly_cup_attempt import retry_blocker
 from app.services.cup import IT_QUIZ_QUESTIONS, WeeklyCupService
 
 
@@ -28,6 +29,31 @@ def _enable_preview(service: WeeklyCupService, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_EMAILS", "member@gmail.com")
     monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_SECRET", "test-only-secret-with-at-least-32-characters")
     monkeypatch.setattr(service.settings, "WEEKLY_CUP_PREVIEW_DURATION_MINUTES", 60)
+
+
+@pytest.mark.parametrize("state", ["expired", "active", "grace", "submitted", "answered", "closed", "awarded"])
+def test_retry_only_releases_an_empty_expired_attempt_in_an_open_cup(state):
+    now = datetime(2026, 12, 18, 4)
+    event = SimpleNamespace(
+        status="open", opens_at=now - timedelta(hours=1),
+        closes_at=now + timedelta(hours=1), awarded_at=None, winner_user_id=None,
+    )
+    attempt = SimpleNamespace(
+        started_at=now - timedelta(minutes=22), expires_at=now - timedelta(minutes=2),
+        submitted_at=None, score=None, answers={},
+    )
+    if state == "active":
+        attempt.expires_at = now + timedelta(minutes=1)
+    elif state == "grace":
+        attempt.expires_at = now - timedelta(seconds=1)
+    elif state == "submitted":
+        attempt.submitted_at = now - timedelta(minutes=3)
+    elif state == "answered":
+        attempt.answers = {"q01": "A"}
+    elif state == "closed":
+        event.closes_at = now
+
+    assert (retry_blocker(_user(), event, attempt, now, state == "awarded") is None) == (state == "expired")
 
 
 def test_preview_scores_complete_answers_without_official_side_effects(monkeypatch: pytest.MonkeyPatch):

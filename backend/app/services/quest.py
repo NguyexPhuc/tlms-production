@@ -17,6 +17,7 @@ from app.models.quest import DailyQuest, DailyQuestDifficulty, DailyQuestStatus,
 from app.models.task import Task, TaskStatus, UserTask
 from app.models.user import User, UserRole, UserStatus
 from app.services.ai_json import ai_json_service
+from app.services.development import development_service
 from app.services.notification import notification_service
 
 logger = logging.getLogger(__name__)
@@ -440,6 +441,7 @@ class DailyQuestService:
             quest.status = DailyQuestStatus.COMPLETED
             quest.completed_at = now
             await self._award_quest_xp(user, quest)
+            await self._refresh_member_progress(db, user, notes="Cập nhật sau khi hoàn thành Daily Quest")
         else:
             quest.status = DailyQuestStatus.REJECTED
 
@@ -600,6 +602,7 @@ class DailyQuestService:
             quest.status = DailyQuestStatus.COMPLETED
             quest.completed_at = now
             await self._award_quest_xp(user, quest)
+            await self._refresh_member_progress(db, user, notes="Cập nhật sau khi duyệt minh chứng quest")
         else:
             quest.status = DailyQuestStatus.REJECTED
 
@@ -630,6 +633,20 @@ class DailyQuestService:
     async def _award_quest_xp(self, user: User, quest: DailyQuest) -> None:
         user.current_xp += quest.xp_reward
         user.level = user.calculate_level()
+
+    async def _refresh_member_progress(
+        self,
+        db: AsyncSession,
+        user: User,
+        notes: str,
+    ) -> None:
+        await development_service.evaluate_member(
+            db,
+            user,
+            notes=notes,
+            commit=False,
+        )
+        await development_service.ensure_promotion_eligibility(db, user)
 
     async def _grade_quest_submission(self, quest: DailyQuest, user: User) -> dict:
         system_prompt = (

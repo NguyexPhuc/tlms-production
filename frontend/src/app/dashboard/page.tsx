@@ -506,7 +506,7 @@ export default function DashboardPage() {
               </p>
               <div className="mt-4">
                 <div className="flex justify-between text-xs text-gray-500 mb-1">
-                  <span>Promotion</span>
+                  <span>Tiến độ xét cấp</span>
                   <span>{development.promotion_progress.toFixed(0)}%</span>
                 </div>
                 <div className="w-full bg-gray-100 rounded-full h-2">
@@ -538,15 +538,15 @@ export default function DashboardPage() {
             </div>
 
             <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-5">
-              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Score</p>
+              <p className="text-xs font-medium text-gray-500 uppercase tracking-wide">Chỉ số thành viên</p>
               <div className="grid grid-cols-3 gap-2 mt-3">
                 <div>
                   <p className="text-lg font-semibold text-gray-900">{development.member_score.toFixed(0)}</p>
-                  <p className="text-xs text-gray-500">Member</p>
+                  <p className="text-xs text-gray-500">Điểm thành viên</p>
                 </div>
                 <div>
                   <p className="text-lg font-semibold text-gray-900">{development.reliability_score.toFixed(0)}</p>
-                  <p className="text-xs text-gray-500">Reliability</p>
+                  <p className="text-xs text-gray-500">Tin cậy</p>
                 </div>
                 <div>
                   <p className="text-lg font-semibold text-gray-900">{development.unread_notifications}</p>

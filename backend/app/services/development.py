@@ -826,6 +826,12 @@ class DevelopmentService:
 
         return report
 
+    async def _load_member_activity(self, db: AsyncSession, user: User) -> Dict[str, float]:
+        task_rows = (await db.scalars(select(UserTask).where(UserTask.user_id == user.id))).all()
+        quest_rows = (await db.scalars(select(DailyQuest).where(DailyQuest.user_id == user.id))).all()
+        reports = (await db.scalars(select(DailyTaskReport).where(DailyTaskReport.user_id == user.id))).all()
+        return self.summarize_member_activity(list(task_rows), list(quest_rows), list(reports))
+
     async def evaluate_member(
         self,
         db: AsyncSession,
@@ -835,44 +841,15 @@ class DevelopmentService:
         notes: Optional[str] = None,
         commit: bool = True,
     ) -> MemberEvaluation:
-        settings = get_settings()
+        # Sessions disable autoflush; include the quest, task or report just updated.
+        await db.flush()
+        metrics = await self._load_member_activity(db, user)
+        task_completion_rate = metrics["task_completion_rate"]
+        task_quality_score = metrics["task_quality_score"]
+        attendance_score = metrics["attendance_score"]
+        activity_score = metrics["activity_score"]
 
-        task_rows = list(
-            (
-                await db.execute(select(UserTask).where(UserTask.user_id == user.id))
-            ).scalars().all()
-        )
-        total_tasks = len(task_rows)
-        completed_tasks = sum(1 for task in task_rows if task.status in [TaskStatus.COMPLETED, TaskStatus.APPROVED])
-        task_completion_rate = (completed_tasks / total_tasks * 100.0) if total_tasks else 0.0
-
-        scored_tasks = [
-            task.final_score if task.final_score is not None else task.manager_score if task.manager_score is not None else task.ai_score
-            for task in task_rows
-            if task.final_score is not None or task.manager_score is not None or task.ai_score is not None
-        ]
-        task_quality_score = (sum(scored_tasks) / len(scored_tasks)) if scored_tasks else task_completion_rate
-
-        reports = list(
-            (
-                await db.execute(select(DailyTaskReport).where(DailyTaskReport.user_id == user.id))
-            ).scalars().all()
-        )
-        attendance_score = (sum(report.completion_rate for report in reports) / len(reports)) if reports else 0.0
-        activity_days = len({task.created_at.date() for task in task_rows})
-        activity_score = min(100.0, activity_days * 10.0)
-
-        final_score = (
-            task_completion_rate * settings.MEMBER_EVALUATION_TASK_WEIGHT
-            + task_quality_score * settings.MEMBER_EVALUATION_QUALITY_WEIGHT
-            + attendance_score * settings.MEMBER_EVALUATION_ATTENDANCE_WEIGHT
-            + user.discipline_score * settings.MEMBER_EVALUATION_DISCIPLINE_WEIGHT
-        )
-
-        if manager_score is not None:
-            final_score = (final_score * 0.7) + (manager_score * 0.3)
-
-        final_score = round(min(max(final_score, 0.0), 100.0), 1)
+        final_score = self._calculate_member_score(user, metrics, manager_score)
 
         evaluation = MemberEvaluation(
             user_id=user.id,
@@ -894,7 +871,12 @@ class DevelopmentService:
             task_completion_rate=task_completion_rate,
             member_score=final_score,
         )
-        user.is_ready_to_promote = user.promotion_progress >= 100.0 and user.member_level != MemberLevel.OFFICIAL
+        user.is_ready_to_promote = (
+            attendance_score >= get_settings().PROMOTION_ATTENDANCE_THRESHOLD
+            and task_completion_rate >= get_settings().PROMOTION_TASK_COMPLETION_THRESHOLD
+            and final_score >= get_settings().PROMOTION_SCORE_THRESHOLD
+            and user.member_level != MemberLevel.OFFICIAL
+        )
 
         if commit:
             await self.ensure_promotion_eligibility(db, user)
@@ -902,6 +884,84 @@ class DevelopmentService:
             await db.refresh(evaluation)
 
         return evaluation
+
+    @staticmethod
+    def _calculate_member_score(user: User, metrics: Dict[str, float], manager_score: Optional[float] = None) -> float:
+        settings = get_settings()
+        final_score = (
+            metrics["task_completion_rate"] * settings.MEMBER_EVALUATION_TASK_WEIGHT
+            + metrics["task_quality_score"] * settings.MEMBER_EVALUATION_QUALITY_WEIGHT
+            + metrics["attendance_score"] * settings.MEMBER_EVALUATION_ATTENDANCE_WEIGHT
+            + user.discipline_score * settings.MEMBER_EVALUATION_DISCIPLINE_WEIGHT
+        )
+        if manager_score is not None:
+            final_score = final_score * 0.7 + manager_score * 0.3
+        return round(min(max(final_score, 0.0), 100.0), 1)
+
+    @staticmethod
+    def summarize_member_activity(
+        task_rows: List[UserTask],
+        quest_rows: List[DailyQuest],
+        reports: List[DailyTaskReport],
+    ) -> Dict[str, float]:
+        """Aggregate all learning activities used by the member score."""
+        completed_task_statuses = {TaskStatus.COMPLETED, TaskStatus.APPROVED}
+        completed_tasks = [task for task in task_rows if task.status in completed_task_statuses]
+        completed_quests = [quest for quest in quest_rows if quest.status == DailyQuestStatus.COMPLETED]
+        total_activities = len(task_rows) + len(quest_rows)
+        completed_activities = len(completed_tasks) + len(completed_quests)
+        completion_rate = (
+            completed_activities / total_activities * 100.0
+            if total_activities
+            else 0.0
+        )
+
+        scores: List[float] = []
+        for task in task_rows:
+            score = (
+                task.final_score
+                if task.final_score is not None
+                else task.manager_score
+                if task.manager_score is not None
+                else task.ai_score
+            )
+            if score is not None:
+                scores.append(float(score))
+        scores.extend(
+            float(quest.ai_score)
+            for quest in completed_quests
+            if quest.ai_score is not None
+        )
+        quality_score = sum(scores) / len(scores) if scores else completion_rate
+
+        attendance_by_day = {
+            report.report_date: float(report.completion_rate)
+            for report in reports if report.assigned_count > 0
+        }
+        quests_by_day: Dict[date, List[DailyQuest]] = {}
+        for quest in quest_rows:
+            if quest.quest_type == DailyQuestType.DAILY and quest.created_at.date() not in attendance_by_day:
+                quests_by_day.setdefault(quest.created_at.date(), []).append(quest)
+        daily_rates = [*attendance_by_day.values()]
+        daily_rates.extend(
+            sum(1 for quest in day_quests if quest.status == DailyQuestStatus.COMPLETED)
+            / len(day_quests)
+            * 100.0
+            for day_quests in quests_by_day.values()
+        )
+        attendance_score = sum(daily_rates) / len(daily_rates) if daily_rates else 0.0
+
+        activity_days = {task.created_at.date() for task in task_rows}
+        activity_days.update(
+            (quest.completed_at or quest.created_at).date()
+            for quest in completed_quests
+        )
+        return {
+            "task_completion_rate": completion_rate,
+            "task_quality_score": quality_score,
+            "attendance_score": attendance_score,
+            "activity_score": min(100.0, len(activity_days) * 10.0),
+        }
 
     def _calculate_promotion_progress(
         self,
@@ -913,7 +973,8 @@ class DevelopmentService:
         attendance_progress = min(attendance_score / settings.PROMOTION_ATTENDANCE_THRESHOLD, 1.0)
         task_progress = min(task_completion_rate / settings.PROMOTION_TASK_COMPLETION_THRESHOLD, 1.0)
         score_progress = min(member_score / settings.PROMOTION_SCORE_THRESHOLD, 1.0)
-        return round(((attendance_progress + task_progress + score_progress) / 3.0) * 100.0, 1)
+        progress = round(((attendance_progress + task_progress + score_progress) / 3.0) * 100.0, 1)
+        return progress if min(attendance_progress, task_progress, score_progress) == 1.0 else min(progress, 99.9)
 
     async def ensure_promotion_eligibility(self, db: AsyncSession, user: User) -> Optional[PromotionReview]:
         if user.member_level == MemberLevel.OFFICIAL or not user.is_ready_to_promote:
@@ -1131,14 +1192,24 @@ class DevelopmentService:
         ).scalar() or 0
         achievements = await achievement_service.get_dashboard(db, user)
 
+        member_score = user.member_score
+        promotion_progress = user.promotion_progress
+        if member_score == 0 and self._can_have_roadmap(user):
+            metrics = await self._load_member_activity(db, user)
+            if metrics["task_completion_rate"] > 0:
+                member_score = self._calculate_member_score(user, metrics)
+                promotion_progress = self._calculate_promotion_progress(
+                    metrics["attendance_score"], metrics["task_completion_rate"], member_score,
+                )
+
         return {
             "member_level": user.member_level,
             "current_xp": user.current_xp,
             "level": user.level,
             "discipline_score": user.discipline_score,
             "reliability_score": user.reliability_score,
-            "member_score": user.member_score,
-            "promotion_progress": user.promotion_progress,
+            "member_score": member_score,
+            "promotion_progress": promotion_progress,
             "today_tasks": today_tasks,
             "assigned_tasks": assigned_tasks,
             "completed_tasks": completed_tasks,
