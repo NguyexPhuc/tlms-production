@@ -125,10 +125,11 @@ class Settings(BaseSettings):
     WEEKLY_CUP_OPEN_WEEKDAY: int = 4  # Monday=0, Friday=4
     WEEKLY_CUP_OPEN_HOUR: int = 0
     WEEKLY_CUP_DURATION_HOURS: int = 24
+    WEEKLY_CUP_ATTEMPT_DURATION_MINUTES: int = 20
     WEEKLY_CUP_PREVIEW_ENABLED: bool = False
     WEEKLY_CUP_PREVIEW_EMAILS: str = ""
     WEEKLY_CUP_PREVIEW_SECRET: str = ""
-    WEEKLY_CUP_PREVIEW_DURATION_MINUTES: int = 60
+    WEEKLY_CUP_PREVIEW_DURATION_MINUTES: int = 20
 
     # Optional Zalo OA Daily Task Quiz integration. Secrets stay in environment variables.
     ZALO_READ_ONLY: bool = True

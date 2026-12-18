@@ -118,6 +118,8 @@ envVarGroups:
         value: "0"
       - key: WEEKLY_CUP_DURATION_HOURS
         value: "24"
+      - key: WEEKLY_CUP_ATTEMPT_DURATION_MINUTES
+        value: "20"
       - key: WEEKLY_CUP_PREVIEW_ENABLED
         value: "true"
       - key: WEEKLY_CUP_PREVIEW_EMAILS
@@ -125,7 +127,7 @@ envVarGroups:
       - key: WEEKLY_CUP_PREVIEW_SECRET
         generateValue: true
       - key: WEEKLY_CUP_PREVIEW_DURATION_MINUTES
-        value: "60"
+        value: "20"
       - key: ZALO_INTEGRATION_ENABLED
         value: "false"
       - key: ZALO_PROVIDER

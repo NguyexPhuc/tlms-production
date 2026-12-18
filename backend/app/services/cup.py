@@ -20,6 +20,7 @@ from app.models.user import User, UserRole, UserStatus
 VN_TIMEZONE = pytz.timezone("Asia/Ho_Chi_Minh")
 PREVIEW_TOKEN_ALGORITHM = "HS256"
 PREVIEW_TOKEN_KIND = "weekly-cup-preview"
+SUBMISSION_GRACE_SECONDS = 10
 
 
 CUP_DEFINITIONS: List[Dict[str, Any]] = [
@@ -81,6 +82,10 @@ class WeeklyCupService:
         return max(1, int(self.settings.WEEKLY_CUP_DURATION_HOURS))
 
     @property
+    def attempt_duration_minutes(self) -> int:
+        return max(5, min(int(self.settings.WEEKLY_CUP_ATTEMPT_DURATION_MINUTES), 120))
+
+    @property
     def preview_duration_minutes(self) -> int:
         return max(5, min(int(self.settings.WEEKLY_CUP_PREVIEW_DURATION_MINUTES), 180))
 
@@ -92,6 +97,13 @@ class WeeklyCupService:
 
     def _to_utc_naive(self, value: datetime) -> datetime:
         return value.astimezone(pytz.utc).replace(tzinfo=None)
+
+    def _utc_aware(self, value: Optional[datetime]) -> Optional[datetime]:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
 
     def _event_window(self, event_date: date) -> Tuple[datetime, datetime]:
         opens_vn = VN_TIMEZONE.localize(datetime.combine(event_date, time(hour=self.open_hour)))
@@ -173,7 +185,13 @@ class WeeklyCupService:
                 score += 1
         return score
 
-    def _validate_answers(self, questions: List[Dict[str, Any]], answers: Dict[str, str]) -> None:
+    def _validate_answers(
+        self,
+        questions: List[Dict[str, Any]],
+        answers: Dict[str, str],
+        *,
+        require_complete: bool = True,
+    ) -> None:
         expected = {question["id"]: {option["id"] for option in question["options"]} for question in questions}
         missing = [question_id for question_id in expected if question_id not in answers]
         invalid = [
@@ -181,10 +199,15 @@ class WeeklyCupService:
             for question_id, answer in answers.items()
             if question_id not in expected or answer not in expected[question_id]
         ]
-        if missing:
+        if require_complete and missing:
             raise BadRequestException(f"Bạn cần trả lời đủ {len(questions)} câu trước khi nộp.")
-        if invalid or len(answers) != len(expected):
+        if invalid or (require_complete and len(answers) != len(expected)):
             raise BadRequestException("Đáp án bài kiểm tra không hợp lệ.")
+
+    def _attempt_expires_at(self, attempt: WeeklyCupAttempt, event: WeeklyCupEvent) -> datetime:
+        configured_deadline = attempt.started_at + timedelta(minutes=self.attempt_duration_minutes)
+        deadline = attempt.expires_at or configured_deadline
+        return min(deadline, event.closes_at)
 
     def _preview_access(self, user: User) -> Tuple[bool, Optional[str]]:
         if not self.settings.WEEKLY_CUP_PREVIEW_ENABLED:
@@ -226,8 +249,8 @@ class WeeklyCupService:
             "message": "Đã mở bài thi thử. Kết quả không tính vào giải chính thức.",
             "preview_token": preview_token,
             "questions": self._public_questions(IT_QUIZ_QUESTIONS),
-            "started_at": started_at.replace(tzinfo=None),
-            "expires_at": expires_at.replace(tzinfo=None),
+            "started_at": started_at,
+            "expires_at": expires_at,
             "affects_official_ranking": False,
         }
 
@@ -293,8 +316,9 @@ class WeeklyCupService:
         return {
             "id": attempt.id,
             "event_id": attempt.event_id,
-            "started_at": attempt.started_at,
-            "submitted_at": attempt.submitted_at,
+            "started_at": self._utc_aware(attempt.started_at),
+            "expires_at": self._utc_aware(attempt.expires_at),
+            "submitted_at": self._utc_aware(attempt.submitted_at),
             "score": attempt.score,
             "total_questions": attempt.total_questions,
             "duration_seconds": attempt.duration_seconds,
@@ -310,13 +334,13 @@ class WeeklyCupService:
         return {
             "id": event.id,
             "week_start": event.week_start,
-            "opens_at": event.opens_at,
-            "closes_at": event.closes_at,
+            "opens_at": self._utc_aware(event.opens_at),
+            "closes_at": self._utc_aware(event.closes_at),
             "status": event.status,
             "cup": self._serialize_cup(event.cup, award),
             "winner": self._user_summary(event.winner),
             "winner_score": event.winner_score,
-            "awarded_at": event.awarded_at,
+            "awarded_at": self._utc_aware(event.awarded_at),
             "questions": self._public_questions(event.questions or []) if include_questions else [],
         }
 
@@ -500,15 +524,23 @@ class WeeklyCupService:
                     "score": attempt.score,
                     "total_questions": attempt.total_questions,
                     "duration_seconds": attempt.duration_seconds,
-                    "submitted_at": attempt.submitted_at,
+                    "submitted_at": self._utc_aware(attempt.submitted_at),
                     "eligible": True,
                 }
             )
 
         eligible, reason = self._is_eligible_user(user)
         event_is_open = bool(event and event.status == WeeklyCupEventStatus.OPEN.value)
-        can_start = bool(event_is_open and eligible and event_award is None and (my_attempt is None or my_attempt.submitted_at is None))
-        can_submit = bool(event_is_open and eligible and my_attempt is not None and my_attempt.submitted_at is None)
+        attempt_is_active = bool(
+            my_attempt
+            and my_attempt.submitted_at is None
+            and event
+            and self._attempt_expires_at(my_attempt, event) > self._now_utc()
+        )
+        if my_attempt and my_attempt.submitted_at is None and not attempt_is_active:
+            reason = f"Phiên thi đã hết giờ sau {self.attempt_duration_minutes} phút."
+        can_start = bool(event_is_open and eligible and event_award is None and (my_attempt is None or attempt_is_active))
+        can_submit = bool(event_is_open and eligible and attempt_is_active)
         include_questions = can_submit
 
         awarded_count = len(award_map)
@@ -531,8 +563,8 @@ class WeeklyCupService:
             "my_attempt": self._serialize_attempt(my_attempt),
             "remaining_cups": max(0, active_cup_count - int(awarded_count)),
             "min_discipline_score": self.min_discipline_score,
-            "next_event_at": self._next_event_at(),
-            "updated_at": self._now_utc(),
+            "next_event_at": self._utc_aware(self._next_event_at()),
+            "updated_at": self._utc_aware(self._now_utc()),
             "preview": {
                 "available": preview_available,
                 "reason": preview_reason,
@@ -553,6 +585,11 @@ class WeeklyCupService:
 
         attempt = await self._attempt_for_user(db, event, user)
         if attempt is None:
+            started_at = self._now_utc()
+            expires_at = min(
+                started_at + timedelta(minutes=self.attempt_duration_minutes),
+                event.closes_at,
+            )
             await db.execute(
                 insert(WeeklyCupAttempt)
                 .values(
@@ -560,7 +597,8 @@ class WeeklyCupService:
                     user_id=user.id,
                     answers={},
                     total_questions=len(event.questions or IT_QUIZ_QUESTIONS),
-                    started_at=self._now_utc(),
+                    started_at=started_at,
+                    expires_at=expires_at,
                 )
                 .on_conflict_do_nothing(
                     index_elements=[WeeklyCupAttempt.event_id, WeeklyCupAttempt.user_id]
@@ -570,6 +608,10 @@ class WeeklyCupService:
             attempt = await self._attempt_for_user(db, event, user)
         elif attempt.submitted_at is not None:
             raise BadRequestException("Bạn đã nộp bài kiểm tra cup tuần này.")
+        elif self._attempt_expires_at(attempt, event) <= self._now_utc():
+            raise BadRequestException(
+                f"Phiên thi đã hết giờ sau {self.attempt_duration_minutes} phút."
+            )
 
         if attempt is None:
             raise BadRequestException("Không thể bắt đầu bài kiểm tra lúc này.")
@@ -596,9 +638,17 @@ class WeeklyCupService:
 
         now = self._now_utc()
         questions = event.questions or IT_QUIZ_QUESTIONS
-        self._validate_answers(questions, answers)
+        expires_at = self._attempt_expires_at(attempt, event)
+        if now > expires_at + timedelta(seconds=SUBMISSION_GRACE_SECONDS):
+            raise BadRequestException(
+                f"Phiên thi đã hết giờ sau {self.attempt_duration_minutes} phút."
+            )
+        self._validate_answers(questions, answers, require_complete=now < expires_at)
         score = self._score_answers(questions, answers)
-        duration_seconds = max(0, int((now - attempt.started_at).total_seconds()))
+        duration_seconds = min(
+            max(0, int((now - attempt.started_at).total_seconds())),
+            max(0, int((expires_at - attempt.started_at).total_seconds())),
+        )
 
         updated_attempt_id = (
             await db.execute(

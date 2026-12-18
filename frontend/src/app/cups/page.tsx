@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
@@ -71,6 +71,12 @@ const formatCountdown = (target?: string | null, now = new Date()) => {
   return days > 0 ? `${days} ngày ${time}` : time;
 };
 
+const getErrorDetail = (err: unknown, fallback: string) => {
+  return err && typeof err === 'object' && 'response' in err
+    ? (err as { response?: { data?: { detail?: string } } }).response?.data?.detail || fallback
+    : fallback;
+};
+
 export default function WeeklyCupsPage() {
   const router = useRouter();
   const { user, isLoading, isAuthenticated, logout } = useAuth();
@@ -84,6 +90,7 @@ export default function WeeklyCupsPage() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [now, setNow] = useState(new Date());
+  const autoSubmitTriggeredRef = useRef(false);
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
@@ -124,21 +131,16 @@ export default function WeeklyCupsPage() {
 
   const questions = previewSession?.questions ?? dashboard?.event?.questions ?? [];
   const answeredCount = questions.filter((question) => answers[question.id]).length;
-  const activeStartedAt = previewSession?.started_at ?? dashboard?.my_attempt?.started_at;
-  const attemptStartedSeconds = activeStartedAt
-    ? Math.max(0, Math.floor((now.getTime() - new Date(activeStartedAt).getTime()) / 1000))
+  const activeExpiresAt = previewSession?.expires_at ?? dashboard?.my_attempt?.expires_at;
+  const attemptRemainingSeconds = activeExpiresAt
+    ? Math.max(0, Math.ceil((new Date(activeExpiresAt).getTime() - now.getTime()) / 1000))
     : null;
+  const attemptExpired = activeExpiresAt ? attemptRemainingSeconds === 0 : false;
   const countdownTarget = dashboard?.event?.status === 'open' ? dashboard.event.closes_at : dashboard?.next_event_at;
 
   const handleLogout = async () => {
     await logout();
     router.push('/login');
-  };
-
-  const getErrorDetail = (err: unknown, fallback: string) => {
-    return err && typeof err === 'object' && 'response' in err
-      ? (err as { response?: { data?: { detail?: string } } }).response?.data?.detail || fallback
-      : fallback;
   };
 
   const handleStart = async () => {
@@ -169,14 +171,14 @@ export default function WeeklyCupsPage() {
     }
   };
 
-  const handleSubmit = async () => {
-    if (answeredCount < questions.length) {
+  const handleSubmit = useCallback(async (autoSubmit = false) => {
+    if (!autoSubmit && answeredCount < questions.length) {
       setError(`Bạn còn ${questions.length - answeredCount} câu chưa chọn đáp án.`);
       return;
     }
 
     setSubmitting(true);
-    setMessage('');
+    setMessage(autoSubmit ? 'Đã hết 20 phút. Hệ thống đang tự nộp bài...' : '');
     setError('');
     try {
       if (previewSession) {
@@ -195,7 +197,26 @@ export default function WeeklyCupsPage() {
     } finally {
       setSubmitting(false);
     }
-  };
+  }, [answeredCount, answers, previewSession, questions.length]);
+
+  useEffect(() => {
+    autoSubmitTriggeredRef.current = false;
+  }, [activeExpiresAt]);
+
+  useEffect(() => {
+    if (
+      !activeExpiresAt
+      || attemptRemainingSeconds !== 0
+      || previewSession
+      || submitting
+      || questions.length === 0
+      || autoSubmitTriggeredRef.current
+    ) {
+      return;
+    }
+    autoSubmitTriggeredRef.current = true;
+    void handleSubmit(true);
+  }, [activeExpiresAt, attemptRemainingSeconds, handleSubmit, previewSession, questions.length, submitting]);
 
   const renderCup = (cup: CupDefinition) => {
     const isCurrent = dashboard?.event?.cup.id === cup.id && dashboard?.event?.status === 'open';
@@ -433,7 +454,9 @@ export default function WeeklyCupsPage() {
                     <p className="mt-1 text-sm text-gray-500">Đã chọn {answeredCount}/{questions.length} câu.</p>
                     {previewSession && <p className="mt-1 text-xs font-medium text-blue-700">Bản xem trước không tính giải và không ghi vào lịch sử thi chính thức.</p>}
                   </div>
-                  <div className="text-sm font-semibold text-[#9333ea]">Thời gian: {formatDuration(attemptStartedSeconds)}</div>
+                  <div className={`text-sm font-semibold ${attemptExpired ? 'text-red-600' : 'text-[#9333ea]'}`}>
+                    Còn lại: {formatDuration(attemptRemainingSeconds)}
+                  </div>
                 </div>
                 <div className="mt-5 space-y-5">
                   {questions.map((question, index) => (
@@ -454,6 +477,7 @@ export default function WeeklyCupsPage() {
                               name={question.id}
                               value={option.id}
                               checked={answers[question.id] === option.id}
+                              disabled={attemptExpired || submitting}
                               onChange={() => setAnswers((current) => ({ ...current, [question.id]: option.id }))}
                               className="h-4 w-4"
                             />
@@ -466,11 +490,11 @@ export default function WeeklyCupsPage() {
                 </div>
                 <div className="mt-5 flex justify-end">
                   <button
-                    onClick={handleSubmit}
-                    disabled={submitting || Boolean(previewResult)}
+                    onClick={() => void handleSubmit(false)}
+                    disabled={submitting || Boolean(previewResult) || attemptExpired}
                     className="rounded-lg bg-[#32CD32] px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#28a428] disabled:cursor-not-allowed disabled:bg-gray-200 disabled:text-gray-500"
                   >
-                    {submitting ? 'Đang nộp...' : previewResult ? 'Đã chấm bản xem trước' : 'Nộp bài kiểm tra'}
+                    {submitting ? 'Đang nộp...' : attemptExpired ? 'Đã hết thời gian' : previewResult ? 'Đã chấm bản xem trước' : 'Nộp bài kiểm tra'}
                   </button>
                 </div>
               </section>

@@ -36,6 +36,7 @@ export interface WeeklyCupAttempt {
   id: string;
   event_id: string;
   started_at: string;
+  expires_at: string;
   submitted_at?: string | null;
   score?: number | null;
   total_questions: number;

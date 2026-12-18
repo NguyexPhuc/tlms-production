@@ -47,6 +47,7 @@ class WeeklyCupAttemptResponse(BaseModel):
     id: UUID
     event_id: UUID
     started_at: datetime
+    expires_at: datetime
     submitted_at: Optional[datetime] = None
     score: Optional[int] = None
     total_questions: int

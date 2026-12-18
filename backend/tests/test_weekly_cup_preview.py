@@ -1,4 +1,6 @@
 import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -88,3 +90,39 @@ async def test_available_cup_excludes_awarded_cups_not_scheduled_events():
     sql = str(statement.compile(dialect=postgresql.dialect()))
     assert "user_cups" in sql
     assert "weekly_cup_events" not in sql
+
+
+def test_official_attempt_deadline_is_twenty_minutes(monkeypatch: pytest.MonkeyPatch):
+    service = WeeklyCupService()
+    monkeypatch.setattr(service.settings, "WEEKLY_CUP_ATTEMPT_DURATION_MINUTES", 20)
+    started_at = datetime(2026, 12, 18, 1, 0, 0)
+    attempt = SimpleNamespace(started_at=started_at, expires_at=None)
+    event = SimpleNamespace(closes_at=started_at + timedelta(hours=8))
+
+    assert service._attempt_expires_at(attempt, event) == started_at + timedelta(minutes=20)
+
+
+def test_attempt_deadline_never_exceeds_event_close(monkeypatch: pytest.MonkeyPatch):
+    service = WeeklyCupService()
+    monkeypatch.setattr(service.settings, "WEEKLY_CUP_ATTEMPT_DURATION_MINUTES", 20)
+    started_at = datetime(2026, 12, 18, 16, 50, 0)
+    attempt = SimpleNamespace(started_at=started_at, expires_at=None)
+    event = SimpleNamespace(closes_at=started_at + timedelta(minutes=10))
+
+    assert service._attempt_expires_at(attempt, event) == event.closes_at
+
+
+def test_timeout_submission_can_score_partial_valid_answers():
+    service = WeeklyCupService()
+
+    service._validate_answers(IT_QUIZ_QUESTIONS, {"q01": "A"}, require_complete=False)
+
+    with pytest.raises(BadRequestException):
+        service._validate_answers(IT_QUIZ_QUESTIONS, {"q01": "invalid"}, require_complete=False)
+
+
+def test_cup_api_timestamps_are_explicit_utc():
+    service = WeeklyCupService()
+    value = datetime(2026, 12, 18, 1, 0, 0)
+
+    assert service._utc_aware(value).tzinfo == timezone.utc
