@@ -134,10 +134,10 @@ class WeeklyCupService:
         return sorted(existing_by_code.values(), key=lambda cup: cup.sort_order)
 
     async def _get_available_cup(self, db: AsyncSession) -> Optional[CupDefinition]:
-        assigned_cup_ids = select(WeeklyCupEvent.cup_id)
+        awarded_cup_ids = select(UserCup.cup_id)
         result = await db.execute(
             select(CupDefinition)
-            .where(CupDefinition.is_active.is_(True), CupDefinition.id.not_in(assigned_cup_ids))
+            .where(CupDefinition.is_active.is_(True), CupDefinition.id.not_in(awarded_cup_ids))
             .order_by(CupDefinition.sort_order.asc())
             .limit(1)
         )

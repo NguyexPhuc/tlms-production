@@ -1,6 +1,8 @@
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from app.core.exceptions import BadRequestException, ForbiddenException
 from app.models.user import User, UserRole, UserStatus
@@ -70,3 +72,19 @@ def test_preview_requires_safe_secret(monkeypatch: pytest.MonkeyPatch):
 
     with pytest.raises(ForbiddenException):
         service.start_preview(_user())
+
+
+@pytest.mark.asyncio
+async def test_available_cup_excludes_awarded_cups_not_scheduled_events():
+    service = WeeklyCupService()
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    db.execute.return_value = result
+
+    await service._get_available_cup(db)
+
+    statement = db.execute.await_args.args[0]
+    sql = str(statement.compile(dialect=postgresql.dialect()))
+    assert "user_cups" in sql
+    assert "weekly_cup_events" not in sql

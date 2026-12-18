@@ -336,16 +336,27 @@ export default function WeeklyCupsPage() {
                 <div>
                   <p className="text-xs font-medium uppercase tracking-wide text-gray-500">Sự kiện hiện tại</p>
                   <div className="mt-2 flex flex-wrap items-center gap-3">
-                    <h2 className="text-2xl font-semibold text-gray-900">{dashboard.event?.cup.title || 'Đã hết cup'}</h2>
+                    <h2 className="text-2xl font-semibold text-gray-900">
+                      {dashboard.event?.cup.title
+                        || (dashboard.remaining_cups > 0 ? 'Đang chuẩn bị sự kiện tuần này' : 'Đã trao đủ 8 cup')}
+                    </h2>
                     {dashboard.event && (
                       <span className="rounded-full bg-[#1E90FF]/10 px-3 py-1 text-xs font-medium text-[#1E90FF]">
                         {statusLabels[dashboard.event.status] || dashboard.event.status}
                       </span>
                     )}
                   </div>
-                  <p className="mt-2 text-sm text-gray-500">
-                    Mở: {formatDateTime(dashboard.event?.opens_at)} · Đóng: {formatDateTime(dashboard.event?.closes_at)}
-                  </p>
+                  {dashboard.event ? (
+                    <p className="mt-2 text-sm text-gray-500">
+                      Mở: {formatDateTime(dashboard.event.opens_at)} · Đóng: {formatDateTime(dashboard.event.closes_at)}
+                    </p>
+                  ) : (
+                    <p className="mt-2 text-sm text-gray-500">
+                      {dashboard.remaining_cups > 0
+                        ? 'Sự kiện tuần này đang được hệ thống khởi tạo.'
+                        : 'Tất cả cup đã được trao.'}
+                    </p>
+                  )}
                   <p className="mt-1 text-sm text-gray-500">Điều kiện: chuyên cần/kỷ luật từ {dashboard.min_discipline_score.toFixed(0)}%.</p>
                 </div>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -359,7 +370,11 @@ export default function WeeklyCupsPage() {
                   </div>
                   <div className="rounded-lg bg-gray-50 p-3">
                     <p className="text-xs font-medium uppercase tracking-wide text-gray-500">{dashboard.event?.status === 'open' ? 'Đóng sau' : 'Mở sau'}</p>
-                    <p className="mt-1 text-xl font-semibold text-[#1E90FF]">{formatCountdown(countdownTarget, now)}</p>
+                    <p className="mt-1 text-xl font-semibold text-[#1E90FF]">
+                      {!dashboard.event && dashboard.remaining_cups > 0
+                        ? 'Đang cập nhật'
+                        : formatCountdown(countdownTarget, now)}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -395,7 +410,13 @@ export default function WeeklyCupsPage() {
                         ? 'Đang làm bản xem trước'
                         : dashboard.my_eligibility.can_start
                           ? dashboard.my_attempt ? 'Tiếp tục làm bài' : 'Bắt đầu bài test'
-                          : dashboard.preview?.available ? 'Thi thử ngay' : 'Chưa đến giờ mở'}
+                          : dashboard.preview?.available
+                            ? 'Thi thử ngay'
+                            : !dashboard.event && dashboard.remaining_cups > 0
+                              ? 'Đang chuẩn bị sự kiện'
+                              : dashboard.remaining_cups === 0
+                                ? 'Đã trao đủ 8 cup'
+                                : 'Chưa đến giờ mở'}
                   </button>
                 )}
               </div>

@@ -45,7 +45,6 @@ class WeeklyCupEvent(Base):
     __tablename__ = "weekly_cup_events"
     __table_args__ = (
         UniqueConstraint("week_start", name="uq_weekly_cup_events_week_start"),
-        UniqueConstraint("cup_id", name="uq_weekly_cup_events_cup_id"),
     )
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
